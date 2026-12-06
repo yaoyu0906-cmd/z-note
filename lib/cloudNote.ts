@@ -1,6 +1,7 @@
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { fetchCloudFile, pushFileEntry, QuotaExceededError } from "@/lib/sync";
+import { rememberOwnPush } from "@/lib/ownPushes";
 import type { Note } from "@/lib/types/note";
 import type { NoteFileType } from "@/lib/fs/fileSystemAccess";
 
@@ -91,6 +92,9 @@ export async function pushCloudOnlyNote(
   if (!parsed) return { ok: false, reason: "Not a cloud file." };
   if (!userId) return { ok: false, reason: "Not signed in." };
   try {
+    // Recorded first — the realtime echo of this very save can land
+    // before pushFileEntry even resolves (see lib/ownPushes.ts).
+    rememberOwnPush(id, content);
     await pushFileEntry(userId, parsed.workspaceName, parsed.path, fileType, content);
     return { ok: true };
   } catch (err) {

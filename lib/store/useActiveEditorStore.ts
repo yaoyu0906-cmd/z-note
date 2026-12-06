@@ -18,8 +18,17 @@ import { useTabsStore } from "@/lib/store/useTabsStore";
  * tracking, mirrored onto the tab via useTabsStore.setDirty) is what
  * drives the tab bar's save-status dot.
  */
+export interface SaveOptions {
+  /** True for autosave ticks. A background save never queues a follow-up
+   *  behind one that's already running — the next tick simply picks up
+   *  whatever is still unsaved. */
+  background?: boolean;
+}
+
+type SaveFn = (opts?: SaveOptions) => Promise<void>;
+
 interface ActiveEditorState {
-  saveFns: Record<string, () => void | Promise<void>>;
+  saveFns: Record<string, SaveFn>;
   registerSave: (key: string, fn: (() => void | Promise<void>) | null) => void;
   triggerSave: () => void;
 }
@@ -34,23 +43,46 @@ export const useActiveEditorStore = create<ActiveEditorState>((set, get) => ({
         delete next[key];
         return { saveFns: next };
       }
-      const wrapped = async () => {
-        // Guards against overlapping saves for the same note — e.g. a
-        // slow cloud push still in flight from the last autosave tick
-        // when the next tick (or a manual Ctrl+S) fires. Centralized here
-        // so every trigger (Ctrl+S, autosave, the close-tab dialog) is
-        // covered, not just autosave-vs-autosave.
-        if (useTabsStore.getState().tabs.find((t) => t.id === key)?.isSaving) return;
+
+      // One save at a time per note, with no lost updates:
+      //  - while a save is running, an autosave tick does nothing (no
+      //    overlapping requests; the next tick catches up);
+      //  - an explicit save (Ctrl+S, the close-tab dialog) asks for one
+      //    more pass once the current one finishes, because the person
+      //    may have typed since it started, and the promise it gets back
+      //    only resolves after that follow-up too — so "Save and close"
+      //    never closes over text that hasn't actually been saved.
+      // Each pass reads the editor's *current* content when it starts
+      // (see the editors' registerSave callbacks), so a follow-up always
+      // saves the newest text rather than replaying an old snapshot.
+      let running: Promise<void> | null = null;
+      let rerun = false;
+
+      const run = async () => {
         useTabsStore.getState().setSaving(key, true);
         try {
-          await fn();
+          do {
+            rerun = false;
+            await fn();
+          } while (rerun);
         } finally {
           useTabsStore.getState().setSaving(key, false);
+          running = null;
         }
       };
+
+      const wrapped: SaveFn = (opts) => {
+        if (running) {
+          if (!opts?.background) rerun = true;
+          return running;
+        }
+        running = run();
+        return running;
+      };
+
       return { saveFns: { ...state.saveFns, [key]: wrapped } };
     }),
   triggerSave: () => {
-    Object.values(get().saveFns).forEach((fn) => fn());
+    Object.values(get().saveFns).forEach((fn) => void fn());
   },
 }));

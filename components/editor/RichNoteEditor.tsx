@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useEditor, EditorContent, getMarkRange } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -21,12 +21,30 @@ import { Quote, QuoteSpeaker } from "@/lib/editor/extensions/quote";
 import { ThemedCodeBlock } from "@/lib/editor/extensions/codeBlock";
 import { PageBlockNode } from "@/lib/editor/extensions/pageBlockNode";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useRenameNote } from "@/lib/useRenameNote";
 import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
+import { useAIEditorBridge, type AIApplyMode } from "@/lib/store/useAIEditorBridge";
+import { useSettingsStore } from "@/lib/store/useSettingsStore";
+import { useApiKeyStore } from "@/lib/store/useApiKeyStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
 import { useCloudRealtime } from "@/lib/useCloudRealtime";
+import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
 import { useDraftStore } from "@/lib/store/useDraftStore";
 import { readFile, writeFile } from "@/lib/fs/fileSystemAccess";
+import { SelectionToolbar } from "@/components/ai/SelectionToolbar";
+import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
+import { RemoteCursors, remoteCursorsKey, type RemoteCursorMark } from "@/lib/editor/extensions/remoteCursors";
+import { ShareButton } from "@/components/collab/ShareButton";
+import { PresenceBar, usePeerColor } from "@/components/collab/PresenceBar";
+import { CollabBanner } from "@/components/collab/CollabBanner";
+import { useCollabSession, useSessionCursors, useSessionSnapshot, collabReadOnly } from "@/lib/collab/useCollab";
+import { createTextStrategy } from "@/lib/collab/strategies";
+import { isCollabNoteId } from "@/lib/collab/ids";
+import { collabNotePermission } from "@/lib/collab/collabNote";
+import type { CollabSession } from "@/lib/collab/session";
+import type { Provider } from "@/lib/ai/providers";
+import type { ThinkingLevel } from "@/lib/types/ai";
 import type { Note } from "@/lib/types/note";
 
 const STARTER_CONTENT = `
@@ -37,7 +55,7 @@ const STARTER_CONTENT = `
 // Shared so the editable pane and the read-only preview pane render
 // identically — headings, links, and colors should look the same in
 // both places, just with editing capability toggled.
-const PROSE_CLASSES =
+export const PROSE_CLASSES =
   "prose prose-sm dark:prose-invert max-w-none focus:outline-none min-h-[50vh] " +
   "prose-h1:text-2xl prose-h1:font-bold " +
   "prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-6 " +
@@ -48,7 +66,7 @@ const PROSE_CLASSES =
   "prose-hr:border-line dark:prose-hr:border-lineDark " +
   "prose-mark:bg-yellow-200 dark:prose-mark:bg-yellow-500/40 prose-mark:text-inherit";
 
-function sharedExtensions() {
+export function sharedExtensions() {
   return [
     StarterKit.configure({ blockquote: false, codeBlock: false }),
     Placeholder.configure({
@@ -79,19 +97,45 @@ interface RichNoteEditorProps {
   note: Note;
   handle?: FileSystemFileHandle;
   initialContent?: string;
+  provider: Provider;
+  apiKey: string | null;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
 }
 
-export function RichNoteEditor({ note, handle, initialContent }: RichNoteEditorProps) {
+export function RichNoteEditor({ note, handle, initialContent, provider, apiKey, model, thinkingLevel }: RichNoteEditorProps) {
   const [mode, setMode] = useState<Mode>("edit");
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
-  const renameNote = useWorkspaceStore((s) => s.renameNote);
+  const [selectionRect, setSelectionRect] = useState<DOMRect | null>(null);
+  const [selectedText, setSelectedText] = useState("");
+  const renameNote = useRenameNote();
   const setNoteContent = useWorkspaceStore((s) => s.setNoteContent);
   const registerSave = useActiveEditorStore((s) => s.registerSave);
+  const registerAITarget = useAIEditorBridge((s) => s.registerAITarget);
+
+  // Quick Actions (the floating selection toolbar here) use their own
+  // provider/model from Settings → AI, independent of the `provider`/
+  // `model`/`apiKey` props above — see useSettingsStore.ts's
+  // quickActionsProvider/quickActionsModels.
+  const quickActionsProvider = useSettingsStore((s) => s.quickActionsProvider);
+  const quickActionsModels = useSettingsStore((s) => s.quickActionsModels);
+  const quickActionsThinkingLevel = useSettingsStore((s) => s.thinkingLevels[s.quickActionsProvider]);
+  const quickActionsApiKey = useApiKeyStore((s) => s.keys[quickActionsProvider]) ?? null;
+
+  const modeRef = useRef<Mode>("edit");
+  modeRef.current = mode;
+  const viewEditorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const sessionRef = useRef<CollabSession | null>(null);
+  // True once this editor holds its real starting content (a cached draft,
+  // the file read from disk, or the loaded cloud/shared copy).
+  const [contentReady, setContentReady] = useState(() => useDraftStore.getState().hasDraft(note.id) || !handle);
 
   const editor = useEditor({
-    extensions: sharedExtensions(),
+    // RemoteCursors only on the editable pane — the split preview shows
+    // the document, not who is where in it.
+    extensions: [...sharedExtensions(), RemoteCursors],
     // Resume an in-progress draft if this note was already open earlier
     // in this session, rather than always starting from the last-saved
     // content — this is what keeps unsaved edits alive across tab
@@ -101,11 +145,18 @@ export function RichNoteEditor({ note, handle, initialContent }: RichNoteEditorP
     immediatelyRender: false,
     onUpdate: ({ editor: updated }) => {
       // Keep the read-only split preview in sync without re-triggering
-      // its own (nonexistent) update handler.
-      viewEditor?.commands.setContent(updated.getJSON(), false);
+      // its own (nonexistent) update handler. Only worth doing while the
+      // split preview is actually showing — re-parsing the whole
+      // document into a hidden editor on every keystroke is what made
+      // typing quickly in a long note laggy. (Switching into split mode
+      // re-syncs it; see the effect below.)
+      if (modeRef.current === "split") viewEditorRef.current?.commands.setContent(updated.getJSON(), false);
       useDraftStore.getState().setDraft(note.id, updated.getHTML());
+      sessionRef.current?.noteLocalChange();
     },
   });
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
 
   // Read-only mirror used only when mode === "split". Always instantiated
   // (hooks can't be conditional) but only mounted in the DOM when needed.
@@ -116,6 +167,17 @@ export function RichNoteEditor({ note, handle, initialContent }: RichNoteEditorP
     editorProps: { attributes: { class: PROSE_CLASSES } },
     immediatelyRender: false,
   });
+  viewEditorRef.current = viewEditor;
+  useEffect(() => {
+    // Entering split mode: bring the preview up to date with whatever is
+    // currently in the editor (it isn't kept in sync while hidden).
+    if (mode === "split" && editor && viewEditor) viewEditor.commands.setContent(editor.getJSON(), false);
+  }, [mode, editor, viewEditor]);
+
+
+  // The last content known to be safely stored — lets a save skip
+  // rewriting identical content.
+  const lastSavedRef = useRef<string | null>(null);
 
   // Establish (or confirm) the known-good baseline for this note. If a
   // draft was already cached, the baseline is already set from whenever
@@ -125,17 +187,38 @@ export function RichNoteEditor({ note, handle, initialContent }: RichNoteEditorP
   // this session.
   useEffect(() => {
     if (!editor) return;
-    if (useDraftStore.getState().hasDraft(note.id)) return;
+    if (useDraftStore.getState().hasDraft(note.id)) {
+      lastSavedRef.current = useDraftStore.getState().savedContent[note.id] ?? null;
+      return;
+    }
     if (handle) {
       readFile(handle).then((html) => {
+        // The read is asynchronous — if the person has already started
+        // typing, their text stays exactly as it is; the disk content only
+        // becomes the baseline their edits are measured against.
+        if (useDraftStore.getState().hasDraft(note.id)) {
+          lastSavedRef.current = html || STARTER_CONTENT;
+          useDraftStore.getState().markSnapshotSaved(note.id, html || STARTER_CONTENT);
+          setContentReady(true);
+          return;
+        }
         if (html) {
           editor.commands.setContent(html);
           viewEditor?.commands.setContent(html);
         }
-        useDraftStore.getState().markSaved(note.id, html || STARTER_CONTENT);
+        // The baseline is the editor's own rendering of what was loaded,
+        // not the raw file text: Tiptap normalizes HTML (attribute order,
+        // empty paragraphs, …), so comparing later edits against the raw
+        // text made every rich note look unsaved as soon as it opened.
+        const baseline = editor.getHTML();
+        lastSavedRef.current = baseline;
+        useDraftStore.getState().markSaved(note.id, baseline);
+        setContentReady(true);
       });
     } else {
-      useDraftStore.getState().markSaved(note.id, initialContent || STARTER_CONTENT);
+      const baseline = editor.getHTML();
+      lastSavedRef.current = baseline;
+      useDraftStore.getState().markSaved(note.id, baseline);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, handle, note.id]);
@@ -143,38 +226,229 @@ export function RichNoteEditor({ note, handle, initialContent }: RichNoteEditorP
   // Cloud-only notes (no local File System Access handle — this device
   // can't use the API, e.g. Safari/iOS, or the file was never
   // downloaded) pick up edits saved from another device live.
-  useCloudRealtime(
-    note.id,
-    () => editor?.getHTML() ?? "",
-    (remoteHtml) => {
-      editor?.commands.setContent(remoteHtml);
-      viewEditor?.commands.setContent(remoteHtml);
-      useDraftStore.getState().markSaved(note.id, remoteHtml);
-    }
-  );
+  // useCloudRealtime ignores the echo of our own saves and never fires
+  // while there are unsaved local edits, so this can't replace text the
+  // person is typing.
+  const applyRemote = (remoteHtml: string) => {
+    editor?.commands.setContent(remoteHtml);
+    viewEditor?.commands.setContent(remoteHtml);
+    const baseline = editor?.getHTML() ?? remoteHtml;
+    lastSavedRef.current = baseline;
+    useDraftStore.getState().markSaved(note.id, baseline);
+  };
+  useCloudRealtime(note.id, () => editor?.getHTML() ?? "", applyRemote, () => sessionRef.current !== null);
+  // Synced local files: bring in newer cloud edits on open (asks if both changed).
+  useSyncedPullOnOpen(note, applyRemote, () => sessionRef.current !== null);
 
-  // Register Ctrl+S for whichever note is currently mounted.
+  // ---- Live collaboration ------------------------------------------------
+  /**
+   * Merges a collaborator's change into the document as ONE minimal
+   * replace of just the region that differs (not a whole-document
+   * setContent), so the person's selection, scroll position and undo
+   * history all stay intact — undo only ever undoes their own edits.
+   */
+  function applyExternalHtml(html: string) {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const dom = document.createElement("div");
+    dom.innerHTML = html;
+    const nextDoc = PMDOMParser.fromSchema(ed.schema).parse(dom);
+    const { state } = ed;
+    const start = state.doc.content.findDiffStart(nextDoc.content);
+    if (start == null) return;
+    const end = state.doc.content.findDiffEnd(nextDoc.content);
+    if (!end) return;
+    let endA = end.a;
+    let endB = end.b;
+    const overlap = start - Math.min(endA, endB);
+    if (overlap > 0) {
+      endA += overlap;
+      endB += overlap;
+    }
+    const tr = state.tr.replace(start, endA, nextDoc.slice(start, endB));
+    tr.setMeta("addToHistory", false);
+    ed.view.dispatch(tr);
+  }
+
+  const session = useCollabSession({
+    note,
+    enabled: contentReady && !!editor,
+    createStrategy: () => createTextStrategy({ getText: () => editorRef.current?.getHTML() ?? "", setText: applyExternalHtml }),
+    isDirty: () => useDraftStore.getState().isDirty(note.id),
+    localBaseline: () => useDraftStore.getState().savedContent[note.id] ?? null,
+  });
+  sessionRef.current = session;
+  const collab = useSessionSnapshot(session);
+  const remoteCursors = useSessionCursors(session);
+  const colorFor = usePeerColor();
+  const isSharedWithMe = isCollabNoteId(note.id);
+  const readOnly =
+    collabReadOnly(collab, isSharedWithMe) || (isSharedWithMe && !collab && collabNotePermission(note.id) === "viewer");
+
+  // Keep other people's cursors attached to the same text as the document
+  // changes (anyone's edit), and tell them where ours is.
+  useEffect(() => {
+    if (!editor) return;
+    const onTransaction = ({ transaction }: { transaction: import("@tiptap/pm/state").Transaction }) => {
+      if (!transaction.docChanged) return;
+      sessionRef.current?.updateCursors((d) => {
+        const c = d as { a: number; h: number };
+        return { a: transaction.mapping.map(c.a), h: transaction.mapping.map(c.h) };
+      });
+    };
+    const onSelection = () => {
+      const { anchor, head } = editor.state.selection;
+      sessionRef.current?.sendCursor({ a: anchor, h: head });
+    };
+    editor.on("transaction", onTransaction);
+    editor.on("selectionUpdate", onSelection);
+    return () => {
+      editor.off("transaction", onTransaction);
+      editor.off("selectionUpdate", onSelection);
+    };
+  }, [editor]);
+
+  const cursorMarks: RemoteCursorMark[] = useMemo(() => {
+    if (!collab) return [];
+    return remoteCursors.map((c) => {
+      const peer = collab.peers.find((p) => p.clientId === c.clientId);
+      const d = c.data as { a: number; h: number };
+      return { key: c.clientId, anchor: d.a, head: d.h, color: colorFor(c.userId, peer?.color), name: peer?.name ?? "Someone" };
+    });
+  }, [remoteCursors, collab, colorFor]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const frame = requestAnimationFrame(() => {
+      if (editor.isDestroyed) return;
+      editor.view.dispatch(editor.state.tr.setMeta(remoteCursorsKey, cursorMarks).setMeta("addToHistory", false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editor, cursorMarks]);
+
+  useEffect(() => {
+    // View-only (or access removed): there's nothing to edit, so show the
+    // reading view instead of a disabled editor with a toolbar.
+    if (readOnly && mode !== "view") setMode("view");
+  }, [readOnly, mode]);
+
+  // Register Ctrl+S / autosave for whichever note is currently mounted.
+  // Each pass snapshots the document as it is when the pass starts, writes
+  // THAT, and afterwards only records "this snapshot is stored" — it never
+  // sets or restores editor content, and if the document changed while the
+  // write was in flight the note stays marked unsaved until the newer
+  // content has been saved too (useActiveEditorStore runs the follow-up).
   useEffect(() => {
     registerSave(note.id, async () => {
       if (!editor) return;
       const html = editor.getHTML();
+      const live = sessionRef.current;
+      if (live) {
+        // A shared note: the shared copy is saved through the live session
+        // (which merges with everyone else's edits) instead of the plain
+        // cloud-sync push. The owner's own local file is still written.
+        if (live.getSnapshot().status === "revoked") return;
+        if (!live.canEdit) {
+          useDraftStore.getState().markSnapshotSaved(note.id, html);
+          return;
+        }
+        if (handle && html !== lastSavedRef.current) {
+          await writeFile(handle, html);
+          lastSavedRef.current = html;
+        }
+        const ok = await live.persist(html);
+        if (ok || handle) useDraftStore.getState().markSnapshotSaved(note.id, html);
+        setCloudSaveError(ok ? null : live.getSnapshot().error);
+        return;
+      }
+      if (html === lastSavedRef.current) {
+        useDraftStore.getState().markSnapshotSaved(note.id, html);
+        return;
+      }
       if (isCloudNoteId(note.id)) {
         const result = await pushCloudOnlyNote(note.id, note.type, html);
         setCloudSaveError(result.ok ? null : result.reason);
-        if (result.ok) useDraftStore.getState().markSaved(note.id, html);
+        if (result.ok) {
+          lastSavedRef.current = html;
+          useDraftStore.getState().markSnapshotSaved(note.id, html);
+        }
         return;
       }
       if (handle) await writeFile(handle, html);
       else setNoteContent(note.id, html);
-      useDraftStore.getState().markSaved(note.id, html);
+      lastSavedRef.current = html;
+      useDraftStore.getState().markSnapshotSaved(note.id, html);
       if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, html);
     });
     return () => registerSave(note.id, null);
   }, [editor, handle, note.id, note.workspaceId, note.path, note.type, registerSave, setNoteContent]);
 
   useEffect(() => {
-    editor?.setEditable(mode !== "view");
-  }, [mode, editor]);
+    editor?.setEditable(mode !== "view" && !readOnly);
+  }, [mode, editor, readOnly]);
+
+  // Converts a quick action's plain-text result into minimal HTML so it
+  // slots into the rich doc as real paragraphs instead of one run-on text
+  // node — blank lines become paragraph breaks, single newlines become
+  // line breaks within a paragraph.
+  function textToHTML(text: string): string {
+    const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return text
+      .split(/\n\n+/)
+      .map((para) => `<p>${escape(para).replace(/\n/g, "<br>")}</p>`)
+      .join("");
+  }
+
+  function applyAIResult(result: string, mode: AIApplyMode) {
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    const html = textToHTML(result);
+    if (mode === "replace") editor.chain().focus().insertContentAt({ from, to }, html).run();
+    else if (mode === "insert-below") editor.chain().focus().insertContentAt(to, html).run();
+    else editor.chain().focus().insertContentAt(from, html).run();
+    setSelectionRect(null);
+    setSelectedText("");
+  }
+
+  // Lets the TopBar quick-actions menu act on this note without knowing
+  // it's a Tiptap document underneath — mirrors what MarkdownEditor
+  // registers for plain-text notes.
+  useEffect(() => {
+    if (!editor) return;
+    registerAITarget(note.id, {
+      getSelection: () => {
+        const { from, to } = editor.state.selection;
+        return { text: editor.state.doc.textBetween(from, to, "\n"), hasSelection: from !== to };
+      },
+      getWholeText: () => editor.getText(),
+      applyResult: applyAIResult,
+    });
+    return () => registerAITarget(note.id, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, note.id]);
+
+  // Floating selection toolbar: track the current selection's screen
+  // position via Tiptap's own coordsAtPos rather than the DOM Selection
+  // API, since it stays accurate across Tiptap's virtual rendering.
+  useEffect(() => {
+    if (!editor) return;
+    const updateSelection = () => {
+      const { from, to } = editor.state.selection;
+      if (from === to) {
+        setSelectionRect(null);
+        setSelectedText("");
+        return;
+      }
+      const text = editor.state.doc.textBetween(from, to, "\n");
+      const coords = editor.view.coordsAtPos(from);
+      setSelectedText(text);
+      setSelectionRect(new DOMRect(coords.left, coords.top, 1, coords.bottom - coords.top));
+    };
+    editor.on("selectionUpdate", updateSelection);
+    return () => {
+      editor.off("selectionUpdate", updateSelection);
+    };
+  }, [editor]);
 
   // ---- Link dialog wiring ----
   function getLinkContext() {
@@ -241,19 +515,27 @@ export function RichNoteEditor({ note, handle, initialContent }: RichNoteEditorP
           )}
         </div>
         <div className="flex items-center gap-1">
-          <IconButton label="Edit mode" active={mode === "edit"} onClick={() => setMode("edit")}>
-            <Pencil size={15} />
-          </IconButton>
+          {!readOnly && (
+            <IconButton label="Edit mode" active={mode === "edit"} onClick={() => setMode("edit")}>
+              <Pencil size={15} />
+            </IconButton>
+          )}
           <IconButton label="View mode" active={mode === "view"} onClick={() => setMode("view")}>
             <Eye size={15} />
           </IconButton>
-          <IconButton label="Split editor" active={isSplit} onClick={() => setMode("split")}>
-            <Columns2 size={15} />
-          </IconButton>
+          {!readOnly && (
+            <IconButton label="Split editor" active={isSplit} onClick={() => setMode("split")}>
+              <Columns2 size={15} />
+            </IconButton>
+          )}
+          <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
+          <PresenceBar session={session} />
+          <ShareButton target={{ kind: "note", note }} />
         </div>
       </div>
+      <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
 
-      {mode !== "view" && (
+      {mode !== "view" && !readOnly && (
         <RichNoteToolbar
           editor={editor}
           onOpenLink={() => setLinkDialogOpen(true)}
@@ -279,6 +561,22 @@ export function RichNoteEditor({ note, handle, initialContent }: RichNoteEditorP
           </div>
         )}
       </div>
+
+      {mode !== "view" && (
+        <SelectionToolbar
+          anchorRect={selectionRect}
+          provider={quickActionsProvider}
+          apiKey={quickActionsApiKey}
+          model={quickActionsModels[quickActionsProvider]}
+          thinkingLevel={quickActionsThinkingLevel}
+          selectedText={selectedText}
+          onApply={(mode, result) => applyAIResult(result, mode)}
+          onClose={() => {
+            setSelectionRect(null);
+            setSelectedText("");
+          }}
+        />
+      )}
 
       {editor && (
         <LinkDialog

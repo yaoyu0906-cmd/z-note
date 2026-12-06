@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { Check, Plus, Pencil, FolderInput, Trash2, Star, Cloud, CloudOff } from "lucide-react";
+import { Check, Plus, Pencil, FolderInput, Trash2, Star, Cloud, CloudOff, UserPlus } from "lucide-react";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
+import { useUIStore } from "@/lib/store/useUIStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
 import { ColorPicker } from "@/components/editor/ColorPicker";
@@ -22,6 +23,8 @@ interface FileContextMenuProps {
 export function FileContextMenu({ note, position, onClose }: FileContextMenuProps) {
   const router = useRouter();
   const pathname = usePathname();
+  // Open notes live at /note/<id>, canvases at /canvas/<id>.
+  const routeBase = note.type === "canvas" ? "/canvas" : "/note";
   const allTags = useWorkspaceStore((s) => s.tags);
   const tags = allTags.filter((t) => t.workspaceId === note.workspaceId);
   const assignTag = useWorkspaceStore((s) => s.assignTag);
@@ -80,7 +83,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
   }
 
   async function handleMove(workspaceId: string, folderPath: string) {
-    const wasActiveRoute = pathname === `/note/${encodeURIComponent(note.id)}`;
+    const wasActiveRoute = pathname === `${routeBase}/${encodeURIComponent(note.id)}`;
     const wasSynced = note.workspaceId ? synced : false;
     const oldWorkspaceId = note.workspaceId;
     const oldPath = note.path;
@@ -91,7 +94,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
     }
     if (wasActiveRoute) {
       const activeId = useTabsStore.getState().activeTabByPane.primary;
-      if (activeId && activeId !== note.id) router.replace(`/note/${encodeURIComponent(activeId)}`);
+      if (activeId && activeId !== note.id) router.replace(`${routeBase}/${encodeURIComponent(activeId)}`);
     }
     onClose();
   }
@@ -111,7 +114,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
       setConfirmingDelete(true);
       return;
     }
-    const wasActiveRoute = pathname === `/note/${encodeURIComponent(note.id)}`;
+    const wasActiveRoute = pathname === `${routeBase}/${encodeURIComponent(note.id)}`;
     await deleteNote(note.id);
     if (wasActiveRoute) router.push("/");
     onClose();
@@ -119,7 +122,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
 
   async function handleSyncDelete(target: "local" | "cloud" | "both") {
     setSyncDeleteOpen(false);
-    const wasActiveRoute = pathname === `/note/${encodeURIComponent(note.id)}`;
+    const wasActiveRoute = pathname === `${routeBase}/${encodeURIComponent(note.id)}`;
     if (target === "cloud" || target === "both") {
       if (note.workspaceId) await useSyncStore.getState().unsync(note.workspaceId, note.path, false, { deleteCloud: true });
     }
@@ -254,6 +257,19 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
               : syncStatus === "quota-exceeded"
                 ? "Cloud storage full"
                 : "Sync to Cloud"}
+          </button>
+
+          <button
+            onClick={() => {
+              useUIStore.getState().openShare({ kind: "note", note });
+              onClose();
+            }}
+            disabled={!isLoggedIn}
+            title={!isLoggedIn ? "Log in to share" : undefined}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark disabled:opacity-40 disabled:hover:bg-transparent"
+          >
+            <UserPlus size={14} className="shrink-0" />
+            Share…
           </button>
 
           <button

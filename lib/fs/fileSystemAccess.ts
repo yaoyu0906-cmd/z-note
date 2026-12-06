@@ -290,6 +290,14 @@ export async function renameFile(
   if (oldName === newName) {
     return dirHandle.getFileHandle(oldName);
   }
+  if (oldName.toLowerCase() === newName.toLowerCase()) {
+    // Only the capitalization changes. On case-insensitive disks (Windows,
+    // macOS) both names are the SAME file, so copying onto the new name and
+    // then removing the old one would delete it — go via a temporary name.
+    const temp = `${newName}.renaming-${Date.now()}`;
+    await renameFile(dirHandle, oldName, temp);
+    return renameFile(dirHandle, temp, newName);
+  }
   const oldHandle = await dirHandle.getFileHandle(oldName);
   const contents = await readFile(oldHandle);
   const newHandle = await createFile(dirHandle, newName);

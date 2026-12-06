@@ -1,6 +1,7 @@
 "use client";
 
-import { Undo2, Redo2, Grid3x3, ZoomIn, ZoomOut, Maximize, Pencil, Eye } from "lucide-react";
+import { Undo2, Redo2, Grid3x3, ZoomIn, ZoomOut, Maximize, Pencil, Eye, Sparkles } from "lucide-react";
+import type { ReactNode } from "react";
 import { EditableFilename } from "@/components/editor/EditableFilename";
 import { IconButton } from "@/components/ui";
 import type { Note } from "@/lib/types/note";
@@ -23,6 +24,12 @@ interface CanvasTopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   cloudSaveError?: string | null;
+  aiPanelOpen: boolean;
+  onToggleAIPanel: () => void;
+  /** View-only access: the Edit mode button is hidden. */
+  readOnly?: boolean;
+  /** Presence + Share, shown on the modes layer next to Edit / View. */
+  collabSlot?: ReactNode;
 }
 
 export function CanvasTopBar({
@@ -41,6 +48,10 @@ export function CanvasTopBar({
   onUndo,
   onRedo,
   cloudSaveError,
+  aiPanelOpen,
+  onToggleAIPanel,
+  readOnly = false,
+  collabSlot,
 }: CanvasTopBarProps) {
   return (
     <div className="flex items-center justify-between border-b border-line dark:border-lineDark bg-white dark:bg-surfaceDark px-3 py-2 shrink-0">
@@ -54,12 +65,15 @@ export function CanvasTopBar({
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
-        <IconButton label="Edit mode" active={mode === "edit"} onClick={() => onModeChange("edit")}>
-          <Pencil size={15} />
-        </IconButton>
+        {!readOnly && (
+          <IconButton label="Edit mode" active={mode === "edit"} onClick={() => onModeChange("edit")}>
+            <Pencil size={15} />
+          </IconButton>
+        )}
         <IconButton label="View mode" active={mode === "view"} onClick={() => onModeChange("view")}>
           <Eye size={15} />
         </IconButton>
+        {collabSlot}
 
         <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
 
@@ -93,6 +107,12 @@ export function CanvasTopBar({
         </IconButton>
         <IconButton label="Reset view" onClick={onResetZoom}>
           <Maximize size={14} />
+        </IconButton>
+
+        <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
+
+        <IconButton label="Canvas AI" active={aiPanelOpen} onClick={onToggleAIPanel}>
+          <Sparkles size={15} />
         </IconButton>
       </div>
     </div>

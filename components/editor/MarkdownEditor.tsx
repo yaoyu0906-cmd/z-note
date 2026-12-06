@@ -1,21 +1,54 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { marked } from "marked";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMarkdownHtml } from "@/lib/safeHtml";
 import { useGhostText } from "@/lib/ai/useGhostText";
 import type { Provider } from "@/lib/ai/providers";
-import { complete } from "@/lib/ai/providers";
+import type { ThinkingLevel } from "@/lib/types/ai";
 import { EditableFilename } from "@/components/editor/EditableFilename";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useRenameNote } from "@/lib/useRenameNote";
 import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
+import { useAIEditorBridge, type AIApplyMode } from "@/lib/store/useAIEditorBridge";
+import { useSettingsStore } from "@/lib/store/useSettingsStore";
+import { useApiKeyStore } from "@/lib/store/useApiKeyStore";
 import { readFile, writeFile, pickSaveLocation } from "@/lib/fs/fileSystemAccess";
 import { highlightToReact, trailingLineFiller } from "@/lib/editor/highlightToReact";
+import { getTextareaSelectionRect } from "@/lib/editor/caretPosition";
 import { SCRATCH_PAD_NOTE_ID } from "@/lib/scratchPad";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
 import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
 import { useCloudRealtime } from "@/lib/useCloudRealtime";
+import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
+import { SelectionToolbar } from "@/components/ai/SelectionToolbar";
+import { ShareButton } from "@/components/collab/ShareButton";
+import { PresenceBar, usePeerColor } from "@/components/collab/PresenceBar";
+import { TextRemoteCursors, type TextCursorMark } from "@/components/collab/TextRemoteCursors";
+import { CollabBanner } from "@/components/collab/CollabBanner";
+import { useCollabSession, useSessionCursors, useSessionSnapshot, collabReadOnly } from "@/lib/collab/useCollab";
+import { createTextStrategy } from "@/lib/collab/strategies";
+import { makeOffsetMapper } from "@/lib/collab/merge";
+import { isCollabNoteId } from "@/lib/collab/ids";
+import { collabNotePermission } from "@/lib/collab/collabNote";
+import type { CollabSession } from "@/lib/collab/session";
 import type { Note } from "@/lib/types/note";
+
+/** Rendered-markdown styling, shared with the view-only link page. */
+export const MARKDOWN_PROSE_CLASSES =
+  "p-4 prose prose-sm dark:prose-invert max-w-none overflow-auto h-full zn-scroll " +
+  "prose-headings:text-ink dark:prose-headings:text-inkDark " +
+  "prose-h1:text-2xl prose-h1:font-bold " +
+  "prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-6 " +
+  "prose-h3:text-base prose-h3:font-semibold prose-h3:mt-4 prose-h3:uppercase prose-h3:tracking-wide " +
+  "prose-p:text-ink dark:prose-p:text-inkDark " +
+  "prose-a:text-blue-600 dark:prose-a:text-blue-400 prose-a:underline " +
+  "prose-strong:text-ink dark:prose-strong:text-inkDark " +
+  "prose-code:text-accent dark:prose-code:text-accentDark prose-code:before:content-none prose-code:after:content-none " +
+  "prose-pre:bg-paper dark:prose-pre:bg-paperDark prose-pre:border prose-pre:border-line dark:prose-pre:border-lineDark " +
+  "prose-blockquote:border-l-accent dark:prose-blockquote:border-l-accentDark prose-blockquote:text-graphite dark:prose-blockquote:text-graphiteDark " +
+  "prose-hr:border-line dark:prose-hr:border-lineDark " +
+  "prose-li:text-ink dark:prose-li:text-inkDark";
 
 interface MarkdownEditorProps {
   note: Note;
@@ -24,6 +57,7 @@ interface MarkdownEditorProps {
   provider: Provider;
   apiKey: string | null;
   model: string;
+  thinkingLevel?: ThinkingLevel;
 }
 
 type ViewMode = "code" | "preview";
@@ -35,15 +69,17 @@ export function MarkdownEditor({
   provider,
   apiKey,
   model,
+  thinkingLevel,
 }: MarkdownEditorProps) {
   const [mode, setMode] = useState<ViewMode>("code");
-  const [rewriting, setRewriting] = useState(false);
   // Resume an in-progress draft if this note was already open earlier in
   // this session (e.g. the user switched to another tab and back) instead
   // of always starting from the last-saved content — this is what keeps
   // unsaved edits alive across tab switches.
   const [content, setContent] = useState(() => useDraftStore.getState().getDraft(note.id) ?? initialContent ?? "");
   const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
+  const [selectionRect, setSelectionRect] = useState<DOMRect | null>(null);
+  const [selectedText, setSelectedText] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLPreElement>(null);
@@ -51,25 +87,137 @@ export function MarkdownEditor({
   // definition, so highlighting it as markdown would be misleading.
   const isMarkdown = note.type === "md";
 
-  const renameNote = useWorkspaceStore((s) => s.renameNote);
+  const renameNote = useRenameNote();
   const setNoteContent = useWorkspaceStore((s) => s.setNoteContent);
   const registerFileHandle = useWorkspaceStore((s) => s.registerFileHandle);
   const registerSave = useActiveEditorStore((s) => s.registerSave);
+  const registerAITarget = useAIEditorBridge((s) => s.registerAITarget);
+
+  // Quick Actions (the floating selection toolbar here) use their own
+  // provider/model from Settings → AI, independent of the `provider`/
+  // `model`/`apiKey` props above — those back ghost text specifically.
+  // See useSettingsStore.ts's quickActionsProvider/quickActionsModels.
+  const quickActionsProvider = useSettingsStore((s) => s.quickActionsProvider);
+  const quickActionsModels = useSettingsStore((s) => s.quickActionsModels);
+  const quickActionsThinkingLevel = useSettingsStore((s) => s.thinkingLevels[s.quickActionsProvider]);
+  const quickActionsApiKey = useApiKeyStore((s) => s.keys[quickActionsProvider]) ?? null;
 
   const { suggestion, request, clear } = useGhostText({ provider, apiKey, model });
+
+  // The text in the textarea is always the source of truth. These refs let
+  // the save callback read whatever is there *when a save starts* without
+  // being re-registered on every keystroke (which used to churn the save
+  // registry — and everything subscribed to it — once per character).
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  // The last content known to be safely stored (loaded from, or written
+  // to, its backing store) — lets a save skip rewriting identical text.
+  const lastSavedRef = useRef<string | null>(null);
+  // True once this editor holds its real starting content (a cached draft,
+  // the file read from disk, or the loaded cloud/shared copy) — a live
+  // collaboration session only starts after that.
+  const [contentReady, setContentReady] = useState(() => useDraftStore.getState().hasDraft(note.id) || !handle);
+
+  // ---- Live collaboration ------------------------------------------------
+  const sessionRef = useRef<CollabSession | null>(null);
+  const cursorsOverlayRef = useRef<HTMLPreElement>(null);
+  const pendingSelectionRef = useRef<{ start: number; end: number; dir: "forward" | "backward" | "none" } | null>(null);
+
+  /** Re-maps other people's cursors after the text changed under them. */
+  function mapRemoteCursors(prev: string, next: string) {
+    const s = sessionRef.current;
+    if (!s || prev === next) return;
+    const map = makeOffsetMapper(prev, next);
+    s.updateCursors((d) => {
+      const c = d as { a: number; h: number };
+      return { a: map(c.a), h: map(c.h) };
+    });
+  }
+
+  /** Every local edit goes through here: the textarea, Tab, accepting a
+   *  suggestion, inserting an AI result. */
+  function commitLocal(next: string) {
+    const prev = contentRef.current;
+    contentRef.current = next;
+    setContent(next);
+    useDraftStore.getState().setDraft(note.id, next);
+    if (sessionRef.current) {
+      mapRemoteCursors(prev, next);
+      sessionRef.current.noteLocalChange();
+    }
+  }
+
+  /** A collaborator's change, merged in. The person's own caret/selection
+   *  is carried across so it stays on the same text. */
+  function applyExternal(next: string) {
+    const prev = contentRef.current;
+    if (next === prev) return;
+    const el = textareaRef.current;
+    if (el && document.activeElement === el) {
+      const map = makeOffsetMapper(prev, next);
+      pendingSelectionRef.current = { start: map(el.selectionStart), end: map(el.selectionEnd), dir: el.selectionDirection };
+    }
+    contentRef.current = next;
+    setContent(next);
+    useDraftStore.getState().setDraft(note.id, next);
+    mapRemoteCursors(prev, next);
+  }
+
+  useLayoutEffect(() => {
+    const sel = pendingSelectionRef.current;
+    const el = textareaRef.current;
+    if (!sel || !el) return;
+    pendingSelectionRef.current = null;
+    el.setSelectionRange(sel.start, sel.end, sel.dir);
+  }, [content]);
+
+  const session = useCollabSession({
+    note,
+    enabled: contentReady,
+    createStrategy: () => createTextStrategy({ getText: () => contentRef.current, setText: applyExternal }),
+    isDirty: () => useDraftStore.getState().isDirty(note.id),
+    localBaseline: () => useDraftStore.getState().savedContent[note.id] ?? null,
+  });
+  sessionRef.current = session;
+  const collab = useSessionSnapshot(session);
+  const remoteCursors = useSessionCursors(session);
+  const colorFor = usePeerColor();
+  const isSharedWithMe = isCollabNoteId(note.id);
+  const readOnly =
+    collabReadOnly(collab, isSharedWithMe) || (isSharedWithMe && !collab && collabNotePermission(note.id) === "viewer");
+
+  function sendMyCursor() {
+    const el = textareaRef.current;
+    const s = sessionRef.current;
+    if (!el || !s) return;
+    const backward = el.selectionDirection === "backward";
+    s.sendCursor({ a: backward ? el.selectionEnd : el.selectionStart, h: backward ? el.selectionStart : el.selectionEnd });
+  }
+
+  const cursorMarks: TextCursorMark[] = useMemo(() => {
+    if (!collab) return [];
+    return remoteCursors.map((c) => {
+      const peer = collab.peers.find((p) => p.clientId === c.clientId);
+      const d = c.data as { a: number; h: number };
+      return { key: c.clientId, anchor: d.a, head: d.h, color: colorFor(c.userId, peer?.color), name: peer?.name ?? "Someone" };
+    });
+  }, [remoteCursors, collab, colorFor]);
 
   // Cloud-only files (no local File System Access handle at all — either
   // this device can't use the API, e.g. Safari/iOS, or the file was
   // simply never downloaded) pick up edits saved from another device
-  // live, the same way any other multi-device sync target would.
-  useCloudRealtime(
-    note.id,
-    () => content,
-    (remote) => {
-      setContent(remote);
-      useDraftStore.getState().markSaved(note.id, remote);
-    }
-  );
+  // live. useCloudRealtime already ignores the echo of our own saves and
+  // never fires while there are unsaved local edits, so this can only run
+  // when the editor holds nothing the person hasn't saved.
+  const applyRemote = (remote: string) => {
+    setContent(remote);
+    contentRef.current = remote;
+    lastSavedRef.current = remote;
+    useDraftStore.getState().markSaved(note.id, remote);
+  };
+  useCloudRealtime(note.id, () => contentRef.current, applyRemote, () => sessionRef.current !== null);
+  // Synced local files: bring in newer cloud edits on open (asks if both changed).
+  useSyncedPullOnOpen(note, applyRemote, () => sessionRef.current !== null);
 
   // Establish (or confirm) the known-good baseline for this note. If a
   // draft was already cached (see the useState initializer above), the
@@ -78,59 +226,173 @@ export function MarkdownEditor({
   // in-progress edits, so this only runs for a note with no cached draft
   // yet, i.e. genuinely being opened fresh this session.
   useEffect(() => {
-    if (useDraftStore.getState().hasDraft(note.id)) return;
+    if (useDraftStore.getState().hasDraft(note.id)) {
+      lastSavedRef.current = useDraftStore.getState().savedContent[note.id] ?? null;
+      return;
+    }
     if (handle) {
       readFile(handle).then((text) => {
+        lastSavedRef.current = text;
+        // The read is asynchronous — if the person has already started
+        // typing, their text stays exactly as it is; the disk content only
+        // becomes the baseline their edits are measured against.
+        if (useDraftStore.getState().hasDraft(note.id)) {
+          useDraftStore.getState().markSnapshotSaved(note.id, text);
+          setContentReady(true);
+          return;
+        }
         setContent(text);
+        contentRef.current = text;
         useDraftStore.getState().markSaved(note.id, text);
+        setContentReady(true);
       });
     } else {
+      lastSavedRef.current = initialContent ?? "";
       useDraftStore.getState().markSaved(note.id, initialContent ?? "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle, note.id]);
 
-  // Register Ctrl+S for whichever note is currently mounted. The Scratch
-  // Pad is the one case with no file of its own yet — its first save
-  // opens the native "Save As" picker instead of the normal silent
+  // Register Ctrl+S / autosave for whichever note is currently mounted.
+  // Each pass takes a snapshot of the text as it is at that moment, writes
+  // THAT, and afterwards only records "this snapshot is stored" — it never
+  // sets or restores editor text, and a note whose text changed while the
+  // write was in flight stays marked unsaved until the newer text has been
+  // saved too (useActiveEditorStore runs the follow-up pass).
+  //
+  // The Scratch Pad is the one case with no file of its own yet — its first
+  // save opens the native "Save As" picker instead of the normal silent
   // writeFile/setNoteContent path. Once that succeeds, the handle is
   // registered under this note's id, so every save after that (in this
   // tab, this session) goes through the exact same writeFile(handle, ...)
   // path every other note already uses.
   useEffect(() => {
     registerSave(note.id, async () => {
+      const snapshot = contentRef.current;
+      const live = sessionRef.current;
+      if (live) {
+        // A shared note: the shared copy is saved through the live session
+        // (which merges with everyone else's edits) instead of the plain
+        // cloud-sync push. The owner's own local file is still written.
+        if (live.getSnapshot().status === "revoked") return;
+        if (!live.canEdit) {
+          // Viewers have nothing of their own to save.
+          useDraftStore.getState().markSnapshotSaved(note.id, snapshot);
+          return;
+        }
+        if (handle && snapshot !== lastSavedRef.current) {
+          await writeFile(handle, snapshot);
+          lastSavedRef.current = snapshot;
+        }
+        const ok = await live.persist(snapshot);
+        if (ok || handle) useDraftStore.getState().markSnapshotSaved(note.id, snapshot);
+        setCloudSaveError(ok ? null : live.getSnapshot().error);
+        return;
+      }
       if (note.id === SCRATCH_PAD_NOTE_ID && !handle) {
         const picked = await pickSaveLocation(`${note.title || "Untitled"}.md`);
         if (!picked) return; // user cancelled — pad stays unsaved/ephemeral
-        await writeFile(picked, content);
+        await writeFile(picked, snapshot);
         registerFileHandle(note.id, picked);
-        useDraftStore.getState().markSaved(note.id, content);
+        lastSavedRef.current = snapshot;
+        useDraftStore.getState().markSnapshotSaved(note.id, snapshot);
+        return;
+      }
+      if (snapshot === lastSavedRef.current) {
+        // Nothing new since the last successful save.
+        useDraftStore.getState().markSnapshotSaved(note.id, snapshot);
         return;
       }
       if (isCloudNoteId(note.id)) {
         // No local file at all — this is the cloud-only editing path for
         // devices without File System Access. Save goes straight to
         // Supabase instead of through writeFile/setNoteContent.
-        const result = await pushCloudOnlyNote(note.id, note.type, content);
+        const result = await pushCloudOnlyNote(note.id, note.type, snapshot);
         setCloudSaveError(result.ok ? null : result.reason);
-        if (result.ok) useDraftStore.getState().markSaved(note.id, content);
+        if (result.ok) {
+          lastSavedRef.current = snapshot;
+          useDraftStore.getState().markSnapshotSaved(note.id, snapshot);
+        }
         return;
       }
-      if (handle) await writeFile(handle, content);
-      else setNoteContent(note.id, content);
-      useDraftStore.getState().markSaved(note.id, content);
+      if (handle) await writeFile(handle, snapshot);
+      else setNoteContent(note.id, snapshot);
+      lastSavedRef.current = snapshot;
+      useDraftStore.getState().markSnapshotSaved(note.id, snapshot);
       // Cloud sync is opt-in per file/folder (Settings → Account, or the
       // file's right-click menu) — this is a no-op unless this exact note
       // was marked for sync.
-      if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, content);
+      if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, snapshot);
     });
     return () => registerSave(note.id, null);
-  }, [handle, content, note.id, note.title, note.workspaceId, note.path, note.type, registerSave, setNoteContent, registerFileHandle]);
+  }, [handle, note.id, note.title, note.workspaceId, note.path, note.type, registerSave, setNoteContent, registerFileHandle]);
+
+  // Applies a quick action's result to the live text — the one place both
+  // the floating selection toolbar and the TopBar quick-actions menu
+  // (via the AI editor bridge below) funnel into, so "replace"/"insert"
+  // behave identically no matter which entry point triggered them.
+  function applyAIResult(result: string, mode: AIApplyMode) {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? content.length;
+    const end = el?.selectionEnd ?? content.length;
+    let next: string;
+    if (mode === "replace") {
+      next = content.slice(0, start) + result + content.slice(end);
+    } else if (mode === "insert-below") {
+      const needsBreak = content.slice(0, end).length > 0 && !content.slice(0, end).endsWith("\n\n");
+      next = content.slice(0, end) + (needsBreak ? "\n\n" : "") + result + content.slice(end);
+    } else {
+      next = content.slice(0, start) + result + content.slice(start);
+    }
+    commitLocal(next);
+    setSelectionRect(null);
+    setSelectedText("");
+  }
+
+  // Lets the TopBar quick-actions menu act on this note (selection or
+  // whole text) without knowing this is a plain textarea underneath.
+  useEffect(() => {
+    registerAITarget(note.id, {
+      getSelection: () => {
+        const el = textareaRef.current;
+        if (!el) return { text: "", hasSelection: false };
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        return { text: content.slice(start, end), hasSelection: start !== end };
+      },
+      getWholeText: () => content,
+      applyResult: applyAIResult,
+    });
+    return () => registerAITarget(note.id, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [content, note.id]);
+
+  function updateSelectionToolbar() {
+    const el = textareaRef.current;
+    if (!el) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    if (start === end) {
+      setSelectionRect(null);
+      setSelectedText("");
+      return;
+    }
+    setSelectedText(content.slice(start, end));
+    setSelectionRect(getTextareaSelectionRect(el, start, start));
+  }
+
+  function handleSelect() {
+    updateSelectionToolbar();
+    sendMyCursor();
+  }
 
   function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     const next = e.target.value;
-    setContent(next);
-    useDraftStore.getState().setDraft(note.id, next);
+    // commitLocal updates the ref right away (not just on the next render)
+    // so a save that starts in this same tick snapshots exactly what's on
+    // screen.
+    commitLocal(next);
+    sendMyCursor();
     clear();
     requestAnimationFrame(syncGutterScroll);
 
@@ -144,8 +406,7 @@ export function MarkdownEditor({
     const el = textareaRef.current;
     const cursor = el.selectionStart;
     const next = content.slice(0, cursor) + suggestion + content.slice(cursor);
-    setContent(next);
-    useDraftStore.getState().setDraft(note.id, next);
+    commitLocal(next);
     clear();
   }
 
@@ -155,8 +416,7 @@ export function MarkdownEditor({
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const next = content.slice(0, start) + "    " + content.slice(end);
-    setContent(next);
-    useDraftStore.getState().setDraft(note.id, next);
+    commitLocal(next);
     requestAnimationFrame(() => {
       el.selectionStart = el.selectionEnd = start + 4;
     });
@@ -165,6 +425,7 @@ export function MarkdownEditor({
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Tab") {
       e.preventDefault();
+      if (readOnly) return;
       if (suggestion) acceptSuggestion();
       else insertTab();
     }
@@ -178,46 +439,24 @@ export function MarkdownEditor({
       highlightRef.current.scrollTop = textareaRef.current.scrollTop;
       highlightRef.current.scrollLeft = textareaRef.current.scrollLeft;
     }
-  }
-
-  async function rewriteSelection(instruction: "rewrite" | "expand" | "summarize") {
-    const el = textareaRef.current;
-    if (!el || !apiKey) return;
-
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const selected = content.slice(start, end);
-    if (!selected.trim()) return;
-
-    setRewriting(true);
-    try {
-      const instructionText: Record<typeof instruction, string> = {
-        rewrite: "Rewrite the following text for clarity, keeping the same meaning.",
-        expand: "Expand the following text with more detail, keeping the same tone.",
-        summarize: "Summarize the following text concisely.",
-      };
-
-      const result = await complete({
-        provider,
-        apiKey,
-        model,
-        system: instructionText[instruction],
-        prompt: selected,
-        maxTokens: 500,
-      });
-
-      const next = content.slice(0, start) + result.trim() + content.slice(end);
-      setContent(next);
-      useDraftStore.getState().setDraft(note.id, next);
-    } catch (err) {
-      console.error("Rewrite failed", err);
-    } finally {
-      setRewriting(false);
+    if (cursorsOverlayRef.current && textareaRef.current) {
+      cursorsOverlayRef.current.scrollTop = textareaRef.current.scrollTop;
+      cursorsOverlayRef.current.scrollLeft = textareaRef.current.scrollLeft;
     }
+    setSelectionRect(null); // avoid a stale-positioned toolbar while scrolling
   }
+
+  useLayoutEffect(() => {
+    if (cursorsOverlayRef.current && textareaRef.current) {
+      cursorsOverlayRef.current.scrollTop = textareaRef.current.scrollTop;
+      cursorsOverlayRef.current.scrollLeft = textareaRef.current.scrollLeft;
+    }
+  }, [cursorMarks, content]);
 
   const lineCount = Math.max(1, content.split("\n").length);
-  const previewHtml = useMemo(() => marked.parse(content, { breaks: true }) as string, [content]);
+  // Sanitized: shared notes are written by other people, and raw HTML in
+  // markdown must never run as script in this page.
+  const previewHtml = useMarkdownHtml(content);
 
   return (
     <div className="flex h-full flex-col border border-line dark:border-lineDark rounded-md overflow-hidden">
@@ -259,27 +498,12 @@ export function MarkdownEditor({
           >
             Preview
           </button>
+          <div className="w-px h-5 bg-line dark:bg-lineDark mx-0.5" />
+          <PresenceBar session={session} />
+          <ShareButton target={{ kind: "note", note }} />
         </div>
       </div>
-
-      <div className="flex items-center gap-2 border-b border-line dark:border-lineDark bg-white dark:bg-surfaceDark px-3 py-1.5">
-        <span className="text-xs text-graphite dark:text-graphiteDark">Selection:</span>
-        {(["rewrite", "expand", "summarize"] as const).map((action) => (
-          <button
-            key={action}
-            disabled={rewriting || !apiKey}
-            onClick={() => rewriteSelection(action)}
-            className="text-xs px-2 py-1 rounded border border-line dark:border-lineDark text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark disabled:opacity-40"
-          >
-            {action}
-          </button>
-        ))}
-        {!apiKey && (
-          <span className="text-xs text-graphite dark:text-graphiteDark ml-1">
-            (add an API key in Settings)
-          </span>
-        )}
-      </div>
+      <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
 
       <div className="relative flex-1 min-h-0">
         {mode === "code" ? (
@@ -315,6 +539,9 @@ export function MarkdownEditor({
                   onChange={handleChange}
                   onKeyDown={handleKeyDown}
                   onScroll={syncGutterScroll}
+                  onSelect={handleSelect}
+                  readOnly={readOnly}
+                  onBlur={() => setTimeout(updateSelectionToolbar, 0)}
                   spellCheck={false}
                   wrap={isMarkdown ? "off" : undefined}
                   style={isMarkdown ? { scrollbarGutter: "stable" } : undefined}
@@ -323,8 +550,11 @@ export function MarkdownEditor({
                       ? "relative w-full h-full resize-none p-4 font-mono text-sm leading-6 outline-none bg-transparent text-transparent caret-ink dark:caret-inkDark placeholder:text-graphite dark:placeholder:text-graphiteDark zn-scroll whitespace-pre"
                       : "block w-full h-full resize-none p-4 font-mono text-sm leading-6 outline-none bg-paper dark:bg-paperDark text-ink dark:text-inkDark zn-scroll"
                   }
-                  placeholder="Start writing…"
+                  placeholder={readOnly ? "" : "Start writing…"}
                 />
+                {cursorMarks.length > 0 && (
+                  <TextRemoteCursors ref={cursorsOverlayRef} content={content} marks={cursorMarks} wrap={!isMarkdown} />
+                )}
               </div>
             </div>
             {suggestion && (
@@ -332,24 +562,23 @@ export function MarkdownEditor({
                 Tab to accept: {suggestion}
               </div>
             )}
+            <SelectionToolbar
+              anchorRect={selectionRect}
+              provider={quickActionsProvider}
+              apiKey={quickActionsApiKey}
+              model={quickActionsModels[quickActionsProvider]}
+              thinkingLevel={quickActionsThinkingLevel}
+              selectedText={selectedText}
+              onApply={(mode, result) => applyAIResult(result, mode)}
+              onClose={() => {
+                setSelectionRect(null);
+                setSelectedText("");
+              }}
+            />
           </>
         ) : (
           <div
-            className={
-              "p-4 prose prose-sm dark:prose-invert max-w-none overflow-auto h-full zn-scroll " +
-              "prose-headings:text-ink dark:prose-headings:text-inkDark " +
-              "prose-h1:text-2xl prose-h1:font-bold " +
-              "prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-6 " +
-              "prose-h3:text-base prose-h3:font-semibold prose-h3:mt-4 prose-h3:uppercase prose-h3:tracking-wide " +
-              "prose-p:text-ink dark:prose-p:text-inkDark " +
-              "prose-a:text-blue-600 dark:prose-a:text-blue-400 prose-a:underline " +
-              "prose-strong:text-ink dark:prose-strong:text-inkDark " +
-              "prose-code:text-accent dark:prose-code:text-accentDark prose-code:before:content-none prose-code:after:content-none " +
-              "prose-pre:bg-paper dark:prose-pre:bg-paperDark prose-pre:border prose-pre:border-line dark:prose-pre:border-lineDark " +
-              "prose-blockquote:border-l-accent dark:prose-blockquote:border-l-accentDark prose-blockquote:text-graphite dark:prose-blockquote:text-graphiteDark " +
-              "prose-hr:border-line dark:prose-hr:border-lineDark " +
-              "prose-li:text-ink dark:prose-li:text-inkDark"
-            }
+            className={MARKDOWN_PROSE_CLASSES}
             dangerouslySetInnerHTML={{ __html: previewHtml }}
           />
         )}

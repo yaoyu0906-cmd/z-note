@@ -21,6 +21,17 @@ In the Supabase SQL editor, run `supabase/schema.sql` to create the `vaults`,
 `api_keys`, and `notes_sync` tables with row-level security enabled (each
 user can only ever touch their own rows).
 
+### Collaboration (sharing + live editing)
+
+Then run `supabase/collaboration.sql` (safe to re-run). It adds sharing,
+profiles, notifications, version numbers on synced files, and the policies
+that keep live-editing channels private to the people a note is shared with.
+In the dashboard, also check **Realtime → Settings** and make sure private
+channels / Realtime Authorization is enabled — live editing uses private
+broadcast channels named `collab:<file id>`. If realtime is unavailable,
+shared notes still open and save; only live cursors and instant updates
+pause ("Live updates paused").
+
 ```bash
 npm run dev
 ```

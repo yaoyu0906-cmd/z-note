@@ -7,6 +7,13 @@
  * shortcut would silently never fire.
  */
 export function eventToKeyString(e: KeyboardEvent): string {
+  // Some real-world keydown events reach the app with `e.key` missing or
+  // empty — notably certain password-manager/autofill interactions in a
+  // type="password" field (like the vault passphrase input), and some
+  // IME composition events. Treat that as "not a shortcut" rather than
+  // crashing, since there's nothing meaningful to normalize.
+  if (!e.key) return "";
+
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
   if (e.shiftKey) parts.push("Shift");
@@ -22,5 +29,5 @@ export function eventToKeyString(e: KeyboardEvent): string {
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Meta", "Alt"]);
 
 export function isModifierOnly(e: KeyboardEvent): boolean {
-  return MODIFIER_KEYS.has(e.key);
+  return Boolean(e.key) && MODIFIER_KEYS.has(e.key);
 }

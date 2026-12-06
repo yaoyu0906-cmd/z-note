@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CanvasTopBar } from "@/components/editor/canvas/CanvasTopBar";
 import { CanvasToolPalette } from "@/components/editor/canvas/CanvasToolPalette";
 import { CanvasPropertiesPanel } from "@/components/editor/canvas/CanvasPropertiesPanel";
@@ -11,22 +11,42 @@ import { useCanvasEditorState, parseCanvasDocument } from "@/lib/canvas/useCanva
 import { createImageElement, createFileLinkElement } from "@/lib/canvas/elementFactory";
 import { pickFile, getExtension, openLinkedFile, saveFileLinkHandle } from "@/lib/canvas/fileLink";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useRenameNote } from "@/lib/useRenameNote";
 import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
+import { useUIStore } from "@/lib/store/useUIStore";
 import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
 import { useCloudRealtime } from "@/lib/useCloudRealtime";
+import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
 import { readFile, writeFile } from "@/lib/fs/fileSystemAccess";
 import { eventToKeyString } from "@/lib/keyboard/keyString";
+import { CanvasAIPanel } from "@/components/ai/CanvasAIPanel";
+import { ShareButton } from "@/components/collab/ShareButton";
+import { PresenceBar, usePeerColor } from "@/components/collab/PresenceBar";
+import { CollabBanner } from "@/components/collab/CollabBanner";
+import { CanvasRemoteCursors, type CanvasCursorMark } from "@/components/collab/CanvasRemoteCursors";
+import { useCollabSession, useSessionCursors, useSessionSnapshot, collabReadOnly } from "@/lib/collab/useCollab";
+import { createCanvasStrategy } from "@/lib/collab/strategies";
+import { isCollabNoteId } from "@/lib/collab/ids";
+import { collabNotePermission } from "@/lib/collab/collabNote";
+import { screenToCanvas } from "@/lib/canvas/geometry";
+import type { CollabSession } from "@/lib/collab/session";
 import type { CanvasToolId, FileLinkElement, ImageElement } from "@/lib/canvas/types";
 import type { CanvasShortcutAction } from "@/lib/types/shortcuts";
+import type { Provider } from "@/lib/ai/providers";
+import type { ThinkingLevel } from "@/lib/types/ai";
 import type { Note } from "@/lib/types/note";
 
 interface CanvasEditorProps {
   note: Note;
   handle?: FileSystemFileHandle;
   initialContent?: string;
+  provider: Provider;
+  apiKey: string | null;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
 }
 
 // Every tool-* Canvas shortcut just switches the active tool; file-link and
@@ -48,12 +68,14 @@ const TOOL_ACTION_TO_TOOL: Partial<Record<CanvasShortcutAction, CanvasToolId>> =
   "tool-table": "table",
 };
 
-export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps) {
-  const renameNote = useWorkspaceStore((s) => s.renameNote);
+export function CanvasEditor({ note, handle, initialContent, provider, apiKey, model, thinkingLevel }: CanvasEditorProps) {
+  const renameNote = useRenameNote();
   const setNoteContent = useWorkspaceStore((s) => s.setNoteContent);
   const registerSave = useActiveEditorStore((s) => s.registerSave);
   const canvasSettings = useSettingsStore((s) => s.canvasSettings);
   const canvasShortcuts = useSettingsStore((s) => s.canvasShortcuts);
+  const aiPanelOpen = useUIStore((s) => s.aiPanelOpen);
+  const setAIPanelOpen = useUIStore((s) => s.setAIPanelOpen);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -67,6 +89,18 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
     parseCanvasDocument(useDraftStore.getState().getDraft(note.id) ?? loadedContent ?? "")
   ).current;
   const state = useCanvasEditorState(initialDocument);
+  // Always points at the canvas as it is right now, so a save can snapshot
+  // it when the save starts without being re-registered on every change.
+  const toDocumentRef = useRef(state.toDocument);
+  toDocumentRef.current = state.toDocument;
+  // The last content known to be safely stored — lets a save skip
+  // rewriting identical content.
+  const lastSavedRef = useRef<string | null>(null);
+  // True once the canvas holds its real starting content.
+  const [contentReady, setContentReady] = useState(() => useDraftStore.getState().hasDraft(note.id) || !handle);
+  const elementsRef = useRef(state.elements);
+  elementsRef.current = state.elements;
+  const sessionRef = useRef<CollabSession | null>(null);
   const {
     tool, setTool, selectedIds, selectedElements, style, setStyle,
     deleteElements, duplicateElements, selectAll, clearSelection, reorder,
@@ -79,8 +113,13 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
   // entirely if a draft was already cached — re-reading disk there would
   // either be redundant or clobber in-progress edits.
   useEffect(() => {
-    if (useDraftStore.getState().hasDraft(note.id)) return;
-    useDraftStore.getState().markSaved(note.id, loadedContent ?? JSON.stringify(state.toDocument()));
+    if (useDraftStore.getState().hasDraft(note.id)) {
+      lastSavedRef.current = useDraftStore.getState().savedContent[note.id] ?? null;
+      return;
+    }
+    const baseline = loadedContent ?? JSON.stringify(state.toDocument());
+    lastSavedRef.current = baseline;
+    useDraftStore.getState().markSaved(note.id, baseline);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
 
@@ -106,6 +145,7 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
     if (!handle) return;
     readFile(handle).then((text) => {
       if (text) setLoadedContent(text);
+      setContentReady(true);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle]);
@@ -123,6 +163,7 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
       if (isDirty) return;
       const doc = parseCanvasDocument(loadedContent);
       state.loadDocument(doc);
+      lastSavedRef.current = loadedContent;
       useDraftStore.getState().markSaved(note.id, loadedContent);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,28 +176,131 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
   useCloudRealtime(
     note.id,
     () => JSON.stringify(toDocument()),
-    (remoteJson) => setLoadedContent(remoteJson)
+    (remoteJson) => setLoadedContent(remoteJson),
+    () => sessionRef.current !== null
   );
+  // Synced local files: bring in newer cloud edits on open (asks if both changed).
+  useSyncedPullOnOpen(note, (remoteJson) => setLoadedContent(remoteJson), () => sessionRef.current !== null);
+
+  // ---- Live collaboration ------------------------------------------------
+  const session = useCollabSession({
+    note,
+    enabled: contentReady,
+    createStrategy: () =>
+      createCanvasStrategy({
+        getElements: () => elementsRef.current,
+        applyOps: state.applyRemoteOps,
+        replaceElements: state.replaceElements,
+        serialize: () => JSON.stringify(toDocumentRef.current()),
+      }),
+    isDirty: () => useDraftStore.getState().isDirty(note.id),
+    localBaseline: () => useDraftStore.getState().savedContent[note.id] ?? null,
+  });
+  sessionRef.current = session;
+  const collab = useSessionSnapshot(session);
+  const remoteCursors = useSessionCursors(session);
+  const colorFor = usePeerColor();
+  const isSharedWithMe = isCollabNoteId(note.id);
+  const readOnly =
+    collabReadOnly(collab, isSharedWithMe) || (isSharedWithMe && !collab && collabNotePermission(note.id) === "viewer");
+
+  // Element changes reach collaborators after they're on screen (so a
+  // half-applied remote update is never mistaken for a local edit).
+  useEffect(() => {
+    session?.noteLocalChange();
+  }, [state.elements, session]);
+
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    session?.sendCursor({ x: lastPointerRef.current?.x ?? null, y: lastPointerRef.current?.y ?? null, sel: [...selectedIds] });
+  }, [selectedIds, session]);
+
+  function handleCollabPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (!session) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const p = screenToCanvas(camera, e.clientX - rect.left, e.clientY - rect.top);
+    lastPointerRef.current = p;
+    session.sendCursor({ x: p.x, y: p.y, sel: [...selectedIds] });
+  }
+
+  const cursorMarks: CanvasCursorMark[] = useMemo(() => {
+    if (!collab) return [];
+    return remoteCursors.map((c) => {
+      const peer = collab.peers.find((p) => p.clientId === c.clientId);
+      const d = c.data as { x: number | null; y: number | null; sel?: string[] };
+      return { key: c.clientId, x: d.x, y: d.y, selection: d.sel ?? [], color: colorFor(c.userId, peer?.color), name: peer?.name ?? "Someone" };
+    });
+  }, [remoteCursors, collab, colorFor]);
 
   useEffect(() => {
+    // View-only (or access removed): show the read-only view.
+    if (readOnly && mode !== "view") setMode("view");
+  }, [readOnly, mode]);
+
+  // Register Ctrl+S / autosave. Each pass snapshots the canvas as it is
+  // when the pass starts, writes THAT, and afterwards only records "this
+  // snapshot is stored" — it never loads or restores a document, and if
+  // the canvas changed while the write was in flight it stays marked
+  // unsaved until the newer content has been saved too (the registry runs
+  // the follow-up pass).
+  useEffect(() => {
     registerSave(note.id, async () => {
-      const json = JSON.stringify(toDocument());
+      const json = JSON.stringify(toDocumentRef.current());
+      const live = sessionRef.current;
+      if (live) {
+        // A shared canvas: the shared copy is saved through the live
+        // session (merged per element with everyone else's edits) instead
+        // of the plain cloud-sync push. The owner's local file is still
+        // written.
+        if (live.getSnapshot().status === "revoked") return;
+        if (!live.canEdit) {
+          markSaved();
+          useDraftStore.getState().markSnapshotSaved(note.id, json);
+          return;
+        }
+        if (handle && json !== lastSavedRef.current) {
+          await writeFile(handle, json);
+          lastSavedRef.current = json;
+        }
+        const ok = await live.persist(json);
+        if (ok || handle) {
+          if (JSON.stringify(toDocumentRef.current()) === json) markSaved();
+          useDraftStore.getState().markSnapshotSaved(note.id, json);
+        }
+        setCloudSaveError(ok ? null : live.getSnapshot().error);
+        return;
+      }
+      if (json === lastSavedRef.current) {
+        markSaved();
+        useDraftStore.getState().markSnapshotSaved(note.id, json);
+        return;
+      }
+      // Clears the canvas's own "unsaved" flag only if nothing changed
+      // while the write was running — otherwise it must stay set so the
+      // newer edits still get a draft write and another save.
+      const markSavedIfUnchanged = () => {
+        if (JSON.stringify(toDocumentRef.current()) === json) markSaved();
+      };
       if (isCloudNoteId(note.id)) {
         const result = await pushCloudOnlyNote(note.id, note.type, json);
         setCloudSaveError(result.ok ? null : result.reason);
-        markSaved();
-        if (result.ok) useDraftStore.getState().markSaved(note.id, json);
+        if (result.ok) {
+          lastSavedRef.current = json;
+          markSavedIfUnchanged();
+          useDraftStore.getState().markSnapshotSaved(note.id, json);
+        }
         return;
       }
       if (handle) await writeFile(handle, json);
       else setNoteContent(note.id, json);
-      markSaved();
-      useDraftStore.getState().markSaved(note.id, json);
+      lastSavedRef.current = json;
+      markSavedIfUnchanged();
+      useDraftStore.getState().markSnapshotSaved(note.id, json);
       if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, json);
     });
     return () => registerSave(note.id, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handle, note.id, note.workspaceId, note.path, note.type, toDocument, registerSave, setNoteContent, markSaved]);
+  }, [handle, note.id, note.workspaceId, note.path, note.type, registerSave, setNoteContent, markSaved]);
 
   // Matches RichNoteEditor's view-mode behavior: no stray selection UI
   // (outline/handles) should persist once editing is disabled.
@@ -431,10 +575,21 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
         onUndo={mode === "edit" ? undo : () => {}}
         onRedo={mode === "edit" ? redo : () => {}}
         cloudSaveError={cloudSaveError}
+        aiPanelOpen={aiPanelOpen}
+        onToggleAIPanel={() => setAIPanelOpen(!aiPanelOpen)}
+        readOnly={readOnly}
+        collabSlot={
+          <>
+            <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
+            <PresenceBar session={session} />
+            <ShareButton target={{ kind: "note", note }} />
+          </>
+        }
       />
+      <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
 
       <div className="relative flex-1 min-h-0 flex">
-        <div className="relative flex-1 min-h-0 min-w-0 bg-paper dark:bg-paperDark">
+        <div className="relative flex-1 min-h-0 min-w-0 bg-paper dark:bg-paperDark" onPointerMove={handleCollabPointerMove}>
           {mode === "edit" && (
             <CanvasToolPalette
               tool={tool}
@@ -452,6 +607,7 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
             onOpenFileLink={handleOpenFileLink}
             onViewImageFullscreen={setFullscreenImage}
           />
+          <CanvasRemoteCursors marks={cursorMarks} camera={camera} elements={state.elements} />
         </div>
 
         {mode === "edit" && (
@@ -464,6 +620,21 @@ export function CanvasEditor({ note, handle, initialContent }: CanvasEditorProps
             onDelete={() => deleteElements(selectedIds)}
             onViewImageFullscreen={setFullscreenImage}
             onRelocateFileLink={handleRelocateFileLink}
+          />
+        )}
+
+        {mode === "edit" && aiPanelOpen && (
+          <CanvasAIPanel
+            provider={provider}
+            apiKey={apiKey}
+            model={model}
+            thinkingLevel={thinkingLevel}
+            elements={state.elements}
+            selectedElements={selectedElements}
+            viewportCenter={viewportCenterCanvasPoint()}
+            addElement={addElement}
+            updateElement={updateElement}
+            onClose={() => setAIPanelOpen(false)}
           />
         )}
       </div>

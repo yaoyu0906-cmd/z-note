@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { complete, type Provider } from "@/lib/ai/providers";
+import { AI_MAINTENANCE_MODE } from "@/lib/ai/maintenance";
 
 interface UseGhostTextOptions {
   provider: Provider;
@@ -35,7 +36,10 @@ export function useGhostText({
 
   const request = useCallback(
     (textBeforeCursor: string) => {
-      if (!apiKey) return;
+      // Autocomplete is automatic (no button to click), so while AI is in
+      // maintenance it just stays quiet instead of showing a message on
+      // every pause in typing.
+      if (AI_MAINTENANCE_MODE || !apiKey) return;
 
       if (timerRef.current) clearTimeout(timerRef.current);
 

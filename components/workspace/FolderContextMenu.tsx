@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { FilePlus, FolderPlus, FolderInput, Trash2, Star, Cloud, CloudOff } from "lucide-react";
+import { FilePlus, FolderPlus, FolderInput, Trash2, Star, Cloud, CloudOff, UserPlus, Pencil, Check, X as XIcon } from "lucide-react";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useUIStore } from "@/lib/store/useUIStore";
@@ -30,6 +30,8 @@ export function FolderContextMenu({
 }: FolderContextMenuProps) {
   const router = useRouter();
   const pathname = usePathname();
+  // Open notes live at /note/<id>, canvases at /canvas/<id>.
+  const routeBase = pathname?.startsWith("/canvas/") ? "/canvas" : "/note";
   const openNewFileDialog = useUIStore((s) => s.openNewFileDialog);
   const moveFolder = useWorkspaceStore((s) => s.moveFolder);
   const deleteFolder = useWorkspaceStore((s) => s.deleteFolder);
@@ -45,6 +47,9 @@ export function FolderContextMenu({
   const [showMoveList, setShowMoveList] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [syncDeleteOpen, setSyncDeleteOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState(name);
+  const [busy, setBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -67,20 +72,42 @@ export function FolderContextMenu({
     // to its new id/URL after the move (renameTabId already updated the
     // active tab in place by the time this resolves).
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-    const wasActiveRoute = activeIdBefore && pathname === `/note/${encodeURIComponent(activeIdBefore)}`;
+    const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
     const wasSynced = synced;
-    await moveFolder({ workspaceId, path }, targetWorkspaceId, targetFolderPath);
-    if (wasSynced) {
-      const newPath = targetFolderPath ? `${targetFolderPath}/${name}` : name;
-      resyncAfterMove(workspaceId, path, targetWorkspaceId, newPath, true);
-    }
+    const newPath = await moveFolder({ workspaceId, path }, targetWorkspaceId, targetFolderPath);
+    if (wasSynced && newPath) resyncAfterMove(workspaceId, path, targetWorkspaceId, newPath, true);
     if (wasActiveRoute) {
       const activeIdAfter = useTabsStore.getState().activeTabByPane.primary;
       if (activeIdAfter && activeIdAfter !== activeIdBefore) {
-        router.replace(`/note/${encodeURIComponent(activeIdAfter)}`);
+        router.replace(`${routeBase}/${encodeURIComponent(activeIdAfter)}`);
       }
     }
     onClose();
+  }
+
+  /** Renames the folder in place (same parent). The browser has no folder
+   *  rename, so this goes through the same copy-then-remove path as Move;
+   *  a synced folder's cloud copy is renamed in place, keeping its shares. */
+  async function commitRename() {
+    const trimmed = renameValue.trim();
+    setRenaming(false);
+    if (!trimmed || trimmed === name) return;
+    setBusy(true);
+    const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
+    const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
+    const wasSynced = synced;
+    const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    try {
+      const newPath = await moveFolder({ workspaceId, path }, workspaceId, parentPath, trimmed);
+      if (wasSynced && newPath) await resyncAfterMove(workspaceId, path, workspaceId, newPath, true);
+      if (wasActiveRoute) {
+        const activeIdAfter = useTabsStore.getState().activeTabByPane.primary;
+        if (activeIdAfter && activeIdAfter !== activeIdBefore) router.replace(`${routeBase}/${encodeURIComponent(activeIdAfter)}`);
+      }
+    } finally {
+      setBusy(false);
+      onClose();
+    }
   }
 
   function handleToggleSync() {
@@ -99,7 +126,7 @@ export function FolderContextMenu({
       return;
     }
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-    const wasActiveRoute = activeIdBefore && pathname === `/note/${encodeURIComponent(activeIdBefore)}`;
+    const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
     await deleteFolder(workspaceId, path);
     if (wasActiveRoute) router.push("/");
     onClose();
@@ -112,7 +139,7 @@ export function FolderContextMenu({
     }
     if (target === "local" || target === "both") {
       const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-      const wasActiveRoute = activeIdBefore && pathname === `/note/${encodeURIComponent(activeIdBefore)}`;
+      const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
       await deleteFolder(workspaceId, path);
       if (wasActiveRoute) router.push("/");
     }
@@ -162,6 +189,41 @@ export function FolderContextMenu({
       </button>
 
       <div className="border-t border-line dark:border-lineDark pt-1 mt-1">
+        {renaming ? (
+          <div className="flex items-center gap-1 px-2 py-1">
+            <input
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void commitRename();
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setRenaming(false);
+                }
+              }}
+              aria-label="New folder name"
+              className="flex-1 min-w-0 text-sm bg-transparent border-b border-line dark:border-lineDark outline-none text-ink dark:text-inkDark"
+            />
+            <button onClick={() => void commitRename()} aria-label="Rename" className="text-accent dark:text-accentDark shrink-0">
+              <Check size={14} />
+            </button>
+            <button onClick={() => setRenaming(false)} aria-label="Cancel" className="text-graphite dark:text-graphiteDark shrink-0">
+              <XIcon size={14} />
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => setRenaming(true)}
+            disabled={busy}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark disabled:opacity-40"
+          >
+            <Pencil size={14} className="shrink-0" />
+            {busy ? "Renaming…" : "Rename"}
+          </button>
+        )}
+
         <button
           onClick={() => setShowMoveList((v) => !v)}
           className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
@@ -189,6 +251,19 @@ export function FolderContextMenu({
             : syncStatus === "quota-exceeded"
               ? "Cloud storage full"
               : "Sync to Cloud"}
+        </button>
+
+        <button
+          onClick={() => {
+            useUIStore.getState().openShare({ kind: "folder", workspaceId, path });
+            onClose();
+          }}
+          disabled={!isLoggedIn}
+          title={!isLoggedIn ? "Log in to share" : undefined}
+          className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark disabled:opacity-40 disabled:hover:bg-transparent"
+        >
+          <UserPlus size={14} className="shrink-0" />
+          Share…
         </button>
 
         <button

@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import type { ThemeMode } from "@/lib/types/theme";
-import { DEFAULT_AI_FEATURE_FLAGS, type AIFeatureFlags } from "@/lib/types/ai";
+import {
+  DEFAULT_AI_FEATURE_FLAGS,
+  DEFAULT_THINKING_LEVELS,
+  type AIFeatureFlags,
+  type ThinkingLevel,
+} from "@/lib/types/ai";
 import type { ShortcutBinding, CanvasShortcutAction, CanvasShortcutBinding } from "@/lib/types/shortcuts";
 import { DEFAULT_SHORTCUTS, DEFAULT_CANVAS_SHORTCUTS } from "@/lib/keyboard/shortcuts";
 import { DEFAULT_MODELS, type Provider } from "@/lib/ai/providers";
@@ -40,6 +45,47 @@ interface SettingsState {
   setActiveProvider: (provider: Provider) => void;
   selectedModels: Record<Provider, string>;
   setModel: (provider: Provider, model: string) => void;
+  thinkingLevels: Record<Provider, ThinkingLevel>;
+  setThinkingLevel: (provider: Provider, level: ThinkingLevel) => void;
+
+  /** Provider + model used by every Quick Action (Summarize, Rewrite,
+   *  Explain, Fix Grammar, Continue Writing, Translate) — both the
+   *  TopBar's Sparkles menu and the floating selection toolbar, since
+   *  they share one execution path (see useQuickActionRunner). Kept
+   *  independent from `activeProvider`/`selectedModels`, which back the
+   *  conversational AI panel, so someone can e.g. run quick edits on a
+   *  cheap/fast model while keeping a stronger one for the assistant. */
+  quickActionsProvider: Provider;
+  setQuickActionsProvider: (provider: Provider) => void;
+  quickActionsModels: Record<Provider, string>;
+  setQuickActionsModel: (provider: Provider, model: string) => void;
+
+  /** "Sync API keys across devices" (Settings → AI) — off by default. The
+   *  vault itself always lives locally first (lib/localVault.ts); this
+   *  only controls whether lib/apiKeys.ts additionally mirrors it to the
+   *  existing encrypted Supabase vault. No-op while signed out or when no
+   *  Supabase project is configured. */
+  aiKeySyncEnabled: boolean;
+  setAIKeySyncEnabled: (enabled: boolean) => void;
+
+  /** Global permission gate for the AI panel's "search my notes" context
+   *  source — separate from the per-conversation toggle, so a user who
+   *  never wants AI touching workspace content at all can turn the
+   *  capability off entirely rather than remembering to leave it
+   *  unchecked every time (CLAUDE.md §2, §7). */
+  aiWorkspaceSearchAllowed: boolean;
+  setAIWorkspaceSearchAllowed: (enabled: boolean) => void;
+
+  /** Folder paths (relative to their workspace root) excluded from AI
+   *  workspace search even when the feature is otherwise allowed — the
+   *  "configure what workspace content AI can search" control from
+   *  CLAUDE.md §2. */
+  aiExcludedSearchFolders: string[];
+  toggleAIExcludedSearchFolder: (path: string) => void;
+
+  /** Remembered so the translate quick action doesn't ask every time. */
+  lastTranslateLanguage: string;
+  setLastTranslateLanguage: (language: string) => void;
 
   shortcuts: ShortcutBinding[];
   setShortcut: (id: ShortcutBinding["id"], keys: string) => void;
@@ -74,6 +120,37 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   },
   setModel: (provider, model) =>
     set((state) => ({ selectedModels: { ...state.selectedModels, [provider]: model } })),
+
+  thinkingLevels: DEFAULT_THINKING_LEVELS,
+  setThinkingLevel: (provider, level) =>
+    set((state) => ({ thinkingLevels: { ...state.thinkingLevels, [provider]: level } })),
+
+  quickActionsProvider: "anthropic",
+  setQuickActionsProvider: (quickActionsProvider) => set({ quickActionsProvider }),
+  quickActionsModels: {
+    openai: DEFAULT_MODELS.openai[0],
+    anthropic: DEFAULT_MODELS.anthropic[0],
+    gemini: DEFAULT_MODELS.gemini[0],
+  },
+  setQuickActionsModel: (provider, model) =>
+    set((state) => ({ quickActionsModels: { ...state.quickActionsModels, [provider]: model } })),
+
+  aiKeySyncEnabled: false,
+  setAIKeySyncEnabled: (aiKeySyncEnabled) => set({ aiKeySyncEnabled }),
+
+  aiWorkspaceSearchAllowed: true,
+  setAIWorkspaceSearchAllowed: (aiWorkspaceSearchAllowed) => set({ aiWorkspaceSearchAllowed }),
+
+  aiExcludedSearchFolders: [],
+  toggleAIExcludedSearchFolder: (path) =>
+    set((state) => ({
+      aiExcludedSearchFolders: state.aiExcludedSearchFolders.includes(path)
+        ? state.aiExcludedSearchFolders.filter((p) => p !== path)
+        : [...state.aiExcludedSearchFolders, path],
+    })),
+
+  lastTranslateLanguage: "",
+  setLastTranslateLanguage: (lastTranslateLanguage) => set({ lastTranslateLanguage }),
 
   shortcuts: DEFAULT_SHORTCUTS,
   setShortcut: (id, keys) =>

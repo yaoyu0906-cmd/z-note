@@ -11,6 +11,7 @@ import { IconButton } from "@/components/ui";
 import { FileContextMenu } from "@/components/workspace/FileContextMenu";
 import { FileTree } from "@/components/workspace/FileTree";
 import { CloudSection } from "@/components/workspace/CloudSection";
+import { SharedSection } from "@/components/collab/SharedSection";
 import { pathDirname } from "@/lib/fs/fileSystemAccess";
 import type { Note } from "@/lib/types/note";
 
@@ -127,6 +128,8 @@ export function Sidebar() {
       </div>
 
       <CloudSection />
+
+      <SharedSection />
 
       {activeTagFilter && (
         <SidebarSection title={`Tagged: ${tags.find((t) => t.id === activeTagFilter)?.label ?? ""}`}>

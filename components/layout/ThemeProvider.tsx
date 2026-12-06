@@ -3,8 +3,10 @@
 import { useEffect, type ReactNode } from "react";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
+import { useCollabStore } from "@/lib/store/useCollabStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useCloudWorkspaceStore } from "@/lib/store/useCloudWorkspaceStore";
 import { useSettingsSyncStore, startSettingsSyncWatcher } from "@/lib/settingsSync";
 import { useDraftStore } from "@/lib/store/useDraftStore";
 import { startAutosave } from "@/lib/autosave";
@@ -13,6 +15,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const themeMode = useSettingsStore((s) => s.themeMode);
   const initializeAuth = useAuthStore((s) => s.initialize);
   const authStatus = useAuthStore((s) => s.status);
+  const authUserId = useAuthStore((s) => s.user?.id ?? null);
   const loadSettingsFromCloud = useSettingsSyncStore((s) => s.loadFromCloud);
   const workspaceIds = useWorkspaceStore((s) => s.workspaces.map((w) => w.id).join(","));
 
@@ -47,11 +50,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // local persistence layer (the cloud rows are the source of truth for
   // "what's marked synced").
   useEffect(() => {
-    if (authStatus !== "signed-in") return;
+    if (authStatus !== "signed-in") {
+      if (authStatus === "signed-out") useCloudWorkspaceStore.setState({ names: {}, prompts: [] });
+      return;
+    }
     const ids = workspaceIds ? workspaceIds.split(",") : [];
     ids.forEach((id) => useSyncStore.getState().refreshWorkspace(id));
     useSyncStore.getState().refreshUsage();
+    // Folders opened for the first time get their cloud key here (and sync
+    // state is loaded for them once they have one).
+    useCloudWorkspaceStore.getState().ensureKeys();
   }, [authStatus, workspaceIds]);
+
+  // Sharing, the Shared sidebar section and the Inbox are account-based:
+  // they start with sign-in and clear on sign-out.
+  useEffect(() => {
+    if (authStatus === "signed-in" && authUserId) useCollabStore.getState().start(authUserId);
+    else if (authStatus === "signed-out") useCollabStore.getState().stop();
+  }, [authStatus, authUserId]);
 
   // The browser's own warning for closing/reloading the whole page —
   // distinct from Z-Note's own close-tab dialog, which only applies to

@@ -22,8 +22,20 @@ interface DraftState {
 
   /** Records a fresh load from disk/cloud/props as the known-good
    *  baseline — call this when content is loaded, not typed, so a
-   *  freshly-opened note never shows as dirty. */
+   *  freshly-opened note never shows as dirty. This REPLACES the cached
+   *  draft with `content`, so it must only ever be used for a load that
+   *  the editor itself is also showing — never for "a save finished"
+   *  (see markSnapshotSaved). */
   markSaved: (noteId: string, content: string) => void;
+  /** Records that `savedContent` — a snapshot taken when a save STARTED —
+   *  has been durably saved. Deliberately leaves the cached draft alone:
+   *  whatever the editor currently holds is the source of truth, and if
+   *  the person kept typing while the save was in flight the draft no
+   *  longer matches the snapshot, so the note correctly stays "unsaved"
+   *  (and autosave will pick the newer text up next time) instead of
+   *  being marked clean — or worse, having its draft rolled back to the
+   *  older snapshot. */
+  markSnapshotSaved: (noteId: string, savedContent: string) => void;
   /** Records an in-progress edit. */
   setDraft: (noteId: string, content: string) => void;
   getDraft: (noteId: string) => string | undefined;
@@ -52,8 +64,16 @@ export const useDraftStore = create<DraftState>((set, get) => ({
     useTabsStore.getState().setDirty(noteId, false);
   },
 
+  markSnapshotSaved: (noteId, savedContent) => {
+    set((s) => ({ savedContent: { ...s.savedContent, [noteId]: savedContent } }));
+    const draft = get().drafts[noteId];
+    useTabsStore.getState().setDirty(noteId, draft !== undefined && draft !== savedContent);
+  },
+
   setDraft: (noteId, content) => {
-    set((s) => ({ drafts: { ...s.drafts, [noteId]: content } }));
+    if (get().drafts[noteId] !== content) {
+      set((s) => ({ drafts: { ...s.drafts, [noteId]: content } }));
+    }
     const dirty = content !== (get().savedContent[noteId] ?? "");
     useTabsStore.getState().setDirty(noteId, dirty);
   },

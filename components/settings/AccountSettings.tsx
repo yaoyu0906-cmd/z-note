@@ -7,6 +7,7 @@ import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useSettingsSyncStore } from "@/lib/settingsSync";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useCloudWorkspaceStore, cloudGroupLabel } from "@/lib/store/useCloudWorkspaceStore";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
 import { fetchAllCloudEntries, fetchCloudFile, type CloudEntry } from "@/lib/sync";
 import { pickSaveLocation, writeFile } from "@/lib/fs/fileSystemAccess";
@@ -23,6 +24,7 @@ export function AccountSettings() {
   const setSettingsSyncEnabled = useSettingsSyncStore((s) => s.setEnabled);
 
   const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const cloudNames = useCloudWorkspaceStore((s) => s.names);
   const syncedEntries = useSyncStore((s) => s.syncedEntries);
   const unsync = useSyncStore((s) => s.unsync);
 
@@ -186,7 +188,9 @@ export function AccountSettings() {
                       <Cloud size={13} className="shrink-0 text-graphite dark:text-graphiteDark" />
                       <div className="min-w-0">
                         <p className="text-sm text-ink dark:text-inkDark truncate">{file.path}</p>
-                        <p className="text-[11px] text-graphite dark:text-graphiteDark truncate">{file.workspaceName}</p>
+                        <p className="text-[11px] text-graphite dark:text-graphiteDark truncate">
+                          {cloudGroupLabel(cloudNames, workspaces, file.workspaceName)}
+                        </p>
                       </div>
                     </div>
                     <Button size="sm" onClick={() => handleDownload(file)} disabled={downloadingKey === key}>

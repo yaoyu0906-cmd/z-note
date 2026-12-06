@@ -1,9 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Pencil, Download, Trash2, Check, X as XIcon } from "lucide-react";
+import { Pencil, Download, Trash2, Check, X as XIcon, UserPlus } from "lucide-react";
+import { useUIStore } from "@/lib/store/useUIStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
-import { fetchCloudFile, moveCloudEntry, removeCloudEntry } from "@/lib/sync";
+import { cloudPathTaken, CloudNameTakenError, fetchCloudFile, moveCloudEntry, removeCloudEntry } from "@/lib/sync";
+import { findLocalLink, withSameExtension } from "@/lib/cloudLocal";
+import { assertLocalNameFree, askRenameConflict, LocalNameTakenError } from "@/lib/renameConflict";
+import { useSyncStore } from "@/lib/store/useSyncStore";
+import { useRenameNote } from "@/lib/useRenameNote";
 import { isFileSystemAccessSupported } from "@/lib/cloudNote";
 import { pickSaveLocation, writeFile } from "@/lib/fs/fileSystemAccess";
 
@@ -17,16 +22,20 @@ interface CloudContextMenuProps {
   onChanged: () => void;
 }
 
-/** Right-click actions for a cloud-only file. Everything here operates on
- *  the cloud row alone via lib/sync.ts — never on a local file, even when
- *  one happens to exist for the same path (see hasLocalCopy), matching
- *  "actions performed on a cloud item affect only the cloud item". */
+/** Right-click actions for a cloud file. If a local file on this device
+ *  syncs to it (see lib/cloudLocal.ts): Rename renames the local file too,
+ *  and Delete removes only the cloud copy — the local file stays and just
+ *  stops syncing. Nothing here ever deletes a local file. */
 export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, position, onClose, onChanged }: CloudContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(name);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const renameLocal = useRenameNote();
+  const link = findLocalLink(workspaceName, path);
+  const linkedNote = link?.synced ? link.note : null;
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -50,14 +59,40 @@ export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, posi
     const userId = useAuthStore.getState().user?.id;
     if (!userId) return;
     setBusy(true);
-    try {
-      const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-      const newPath = parentPath ? `${parentPath}/${trimmed}` : trimmed;
-      await moveCloudEntry(userId, workspaceName, path, newPath, false);
+    setError(null);
+    const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    // Re-runnable: the "name already on this computer" dialog calls it again.
+    const doRename = async (typed: string) => {
+      const newName = withSameExtension(name, typed);
+      const newPath = parentPath ? `${parentPath}/${newName}` : newName;
+      if (newPath === path) return;
+      if (linkedNote && link) {
+        if (newPath.toLowerCase() !== path.toLowerCase() && (await cloudPathTaken(userId, workspaceName, newPath))) {
+          throw new CloudNameTakenError(newPath);
+        }
+        // Another local file already has this name: ask before renaming anything.
+        await assertLocalNameFree(link.workspaceId, path, parentPath, newName, false);
+        // Rename the local file; that renames this cloud copy in place
+        // (same cloud row and id), so the two keep syncing.
+        await renameLocal(linkedNote.id, { path: newPath, title: newName.replace(/\.[^./]+$/, "") });
+      } else {
+        await moveCloudEntry(userId, workspaceName, path, newPath, false);
+      }
       onChanged();
+    };
+    try {
+      await doRename(trimmed);
+      onClose();
+    } catch (err) {
+      if (err instanceof LocalNameTakenError) {
+        onClose();
+        await askRenameConflict(err, name, doRename, renameLocal);
+        return;
+      }
+      setError(err instanceof CloudNameTakenError ? err.message : "Couldn't rename it. Try again.");
+      console.error("Cloud rename failed.", err);
     } finally {
       setBusy(false);
-      onClose();
     }
   }
 
@@ -87,12 +122,18 @@ export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, posi
     setBusy(true);
     try {
       await removeCloudEntry(userId, workspaceName, path, false);
+      // The local copy (if any) stays on this computer and stops syncing.
+      if (link?.synced) useSyncStore.getState().forgetSynced(link.workspaceId, path, false);
       onChanged();
     } finally {
       setBusy(false);
       onClose();
     }
   }
+
+  // Inside a synced local folder, a cloud-only delete would be undone by
+  // the next save, so it isn't offered — say what to do instead.
+  const deleteBlocked = !!link?.coveredByParent && !!link.note;
 
   const item = "w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark disabled:opacity-40";
 
@@ -131,6 +172,24 @@ export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, posi
       )}
 
       <button
+        onClick={() => {
+          useUIStore.getState().openShare({ kind: "cloud", workspaceName, path, isFolder: false });
+          onClose();
+        }}
+        className={item}
+      >
+        <UserPlus size={14} className="shrink-0" /> Share…
+      </button>
+
+      {error && <p className="px-3 py-1.5 text-xs text-red-600 dark:text-red-400">{error}</p>}
+
+      {deleteBlocked ? (
+        <p className="px-3 py-1.5 text-xs text-graphite dark:text-graphiteDark">
+          This file is inside a folder that syncs from your computer, so it can&apos;t be deleted from the cloud
+          alone. Delete it in your Explorer, or stop syncing that folder.
+        </p>
+      ) : (
+      <button
         onClick={handleDelete}
         onBlur={() => setConfirmingDelete(false)}
         disabled={busy}
@@ -143,6 +202,12 @@ export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, posi
         <Trash2 size={14} className="shrink-0" />
         {confirmingDelete ? "Click again to delete" : "Delete from cloud"}
       </button>
+      )}
+      {confirmingDelete && linkedNote && (
+        <p className="px-3 pb-1.5 text-xs text-graphite dark:text-graphiteDark">
+          Only the cloud copy is deleted. The file on your computer stays and stops syncing.
+        </p>
+      )}
     </div>
   );
 }

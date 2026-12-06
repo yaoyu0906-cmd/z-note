@@ -95,15 +95,23 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       },
     })),
 
+  // Both of these are called constantly (setDirty on every keystroke via
+  // the draft store) — returning the same state object when nothing
+  // actually changed means typing doesn't re-render the tab bar, and
+  // everything else subscribed to `tabs`, on every single character.
   setDirty: (tabId, isDirty) =>
-    set((state) => ({
-      tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, isDirty } : t)),
-    })),
+    set((state) => {
+      const tab = state.tabs.find((t) => t.id === tabId);
+      if (!tab || tab.isDirty === isDirty) return state;
+      return { tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, isDirty } : t)) };
+    }),
 
   setSaving: (tabId, isSaving) =>
-    set((state) => ({
-      tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, isSaving } : t)),
-    })),
+    set((state) => {
+      const tab = state.tabs.find((t) => t.id === tabId);
+      if (!tab || tab.isSaving === isSaving) return state;
+      return { tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, isSaving } : t)) };
+    }),
 
   togglePin: (tabId) =>
     set((state) => ({

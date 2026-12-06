@@ -8,19 +8,46 @@ import { CommandPalette } from "@/components/layout/CommandPalette";
 import { QuickNotePopup } from "@/components/layout/QuickNotePopup";
 import { NewFileDialog } from "@/components/workspace/NewFileDialog";
 import { SplitPane } from "@/components/layout/SplitPane";
+import { AIPanel } from "@/components/ai/AIPanel";
+import { ShareDialog } from "@/components/collab/ShareDialog";
+import { CloudLinkDialog } from "@/components/workspace/CloudLinkDialog";
+import { SyncConflictDialog } from "@/components/workspace/SyncConflictDialog";
+import { RenameConflictDialog } from "@/components/workspace/RenameConflictDialog";
 import { useKeyboardShortcuts } from "@/lib/keyboard/useKeyboardShortcuts";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useUIStore } from "@/lib/store/useUIStore";
 
 export function AppShell({ children }: { children: ReactNode }) {
   useKeyboardShortcuts();
   const isSplit = useTabsStore((s) => s.isSplit);
   const restoreWorkspaces = useWorkspaceStore((s) => s.restoreWorkspaces);
 
+  const aiPanelOpen = useUIStore((s) => s.aiPanelOpen);
+  const setAIPanelOpen = useUIStore((s) => s.setAIPanelOpen);
+  const pendingAIPrompt = useUIStore((s) => s.pendingAIPrompt);
+  const aiPanelRequestId = useUIStore((s) => s.aiPanelRequestId);
+  const shareTarget = useUIStore((s) => s.shareTarget);
+  const closeShare = useUIStore((s) => s.closeShare);
+
+  // Canvas hosts its own AI panel (CanvasAIPanel, docked inside
+  // CanvasEditor with canvas-specific fast actions) — this generic panel
+  // stays hidden while a canvas is the active tab so there's never two AI
+  // panels competing for the same space.
+  const activeTabType = useTabsStore((s) => s.tabs.find((t) => t.id === s.activeTabByPane.primary)?.type);
+  const isCanvasActive = activeTabType === "canvas";
+
   useEffect(() => {
     restoreWorkspaces();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Consume the pending prompt once it's been handed to AIPanel as an
+  // initial prop — AIPanel only reads it at mount (see its
+  // sentInitialRef), so clearing it here doesn't cause a second send.
+  useEffect(() => {
+    if (pendingAIPrompt !== null) useUIStore.setState({ pendingAIPrompt: null });
+  }, [pendingAIPrompt]);
 
   return (
     <div className="h-screen flex flex-col bg-paper dark:bg-paperDark">
@@ -44,12 +71,23 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <SplitPane />
               </div>
             )}
+            {aiPanelOpen && !isCanvasActive && (
+              <AIPanel
+                key={aiPanelRequestId}
+                initialPrompt={pendingAIPrompt ?? undefined}
+                onClose={() => setAIPanelOpen(false)}
+              />
+            )}
           </main>
         </div>
       </div>
       <CommandPalette />
       <QuickNotePopup />
       <NewFileDialog />
+      {shareTarget && <ShareDialog open onClose={closeShare} target={shareTarget} />}
+      <CloudLinkDialog />
+      <SyncConflictDialog />
+      <RenameConflictDialog />
     </div>
   );
 }

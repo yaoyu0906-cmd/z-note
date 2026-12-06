@@ -2,13 +2,12 @@ import { createClient } from "@/lib/supabase/client";
 import type { NoteFileType } from "@/lib/fs/fileSystemAccess";
 
 /**
- * Cloud sync is opt-in per file/folder (see useSyncStore) and namespaced
- * by the local workspace folder's *name* rather than its internal id —
- * the id is randomly generated per local install and isn't meaningful
- * across devices, but two devices opening "the same" folder (by name)
- * naturally line up under the same cloud prefix. This is a deliberately
- * simple convention, not a guarantee of uniqueness — reasonable for a
- * local-first app where the cloud is a mirror, not the source of truth.
+ * Cloud sync is opt-in per file/folder (see useSyncStore). Rows are
+ * grouped by `workspace_name`, which holds a workspace's *cloud key*: the
+ * folder's name for cloud copies made before keys existed, otherwise
+ * "ws:<workspaceId>" (remembered in the folder's .z-note-meta.json). The
+ * name shown for a group comes from cloud_workspaces — see
+ * lib/store/useCloudWorkspaceStore.ts.
  */
 
 export const CLOUD_QUOTA_BYTES = 2 * 1024 * 1024; // 2 MB per user — intentionally small; this is a mirror, not primary storage.
@@ -208,6 +207,44 @@ export async function removeCloudEntry(
   }
 }
 
+/** Rewrites the path (and workspace, for a cross-workspace move) of an
+ *  existing synced item — and, for a folder, of every row nested under
+ *  it — by updating the rows themselves. Each row keeps its id, content,
+ *  version and updated_at, so shares (which reference synced_files.id)
+ *  survive a local rename/move. Returns how many rows were moved; 0 means
+ *  there was no cloud copy yet. Rows are filtered client-side rather than
+ *  with a LIKE prefix, since paths may contain `%`, `_` or `,`. */
+export async function renameCloudEntryInPlace(
+  userId: string,
+  oldWorkspaceName: string,
+  oldPath: string,
+  newWorkspaceName: string,
+  newPath: string,
+  isFolder: boolean
+): Promise<number> {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("synced_files")
+    .select("id, path")
+    .eq("user_id", userId)
+    .eq("workspace_name", oldWorkspaceName);
+  if (error) throw error;
+
+  const rows = ((data ?? []) as { id: string; path: string }[]).filter(
+    (row) => row.path === oldPath || (isFolder && row.path.startsWith(`${oldPath}/`))
+  );
+  for (const row of rows) {
+    const path = row.path === oldPath ? newPath : `${newPath}${row.path.slice(oldPath.length)}`;
+    const { error: updateError } = await supabase
+      .from("synced_files")
+      .update({ workspace_name: newWorkspaceName, path })
+      .eq("id", row.id)
+      .eq("user_id", userId);
+    if (updateError) throw updateError;
+  }
+  return rows.length;
+}
+
 // ---------------------------------------------------------------------
 // Cloud-as-a-workspace: create/rename/move for items that live only in
 // the cloud (created directly from the Cloud section, not synced down
@@ -225,6 +262,8 @@ export async function createCloudFile(
   path: string,
   fileType: NoteFileType
 ): Promise<void> {
+  // Never "create" over an existing file — that would blank its content.
+  if (await fetchCloudFile(userId, workspaceName, path)) throw new CloudNameTakenError(path);
   await pushFileEntry(userId, workspaceName, path, fileType, "");
 }
 
@@ -232,18 +271,30 @@ export async function createCloudFolder(userId: string, workspaceName: string, p
   await pushFolderEntry(userId, workspaceName, path);
 }
 
-interface SyncedFileFullRow {
-  path: string;
-  is_folder: boolean;
-  file_type: NoteFileType | null;
-  content: string | null;
+export class CloudNameTakenError extends Error {
+  constructor(public path: string) {
+    super(`“${path.split("/").pop()}” already exists there in the cloud. Pick another name.`);
+    this.name = "CloudNameTakenError";
+  }
 }
 
-/** Renames/moves a cloud item by rewriting its path (and, for a folder,
- *  every descendant's path) — Postgres/PostgREST has no "replace a prefix
- *  across matching rows" update, so this reads the affected rows, computes
- *  their new paths client-side, and rewrites them. Cloud file/folder
- *  counts under the 2 MB quota are small enough that this is cheap. */
+/** True if anything already sits at `path` in this cloud workspace (the
+ *  item itself, or — for a folder path — anything inside it). */
+export async function cloudPathTaken(userId: string, workspaceName: string, path: string): Promise<boolean> {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("synced_files")
+    .select("path")
+    .eq("user_id", userId)
+    .eq("workspace_name", workspaceName);
+  if (error) throw error;
+  return ((data ?? []) as { path: string }[]).some((row) => row.path === path || row.path.startsWith(`${path}/`));
+}
+
+/** Renames/moves a cloud item (and, for a folder, everything inside it)
+ *  by renaming its rows in place, so ids — and therefore shares and
+ *  view-only links — survive. Refuses with CloudNameTakenError rather than
+ *  overwrite anything already at the new path. */
 export async function moveCloudEntry(
   userId: string,
   workspaceName: string,
@@ -251,35 +302,7 @@ export async function moveCloudEntry(
   newPath: string,
   isFolder: boolean
 ): Promise<void> {
-  const supabase = createClient();
-
-  if (!isFolder) {
-    const { data, error } = await supabase
-      .from("synced_files")
-      .select("path, is_folder, file_type, content")
-      .eq("user_id", userId)
-      .eq("workspace_name", workspaceName)
-      .eq("path", oldPath)
-      .maybeSingle<SyncedFileFullRow>();
-    if (error) throw error;
-    if (!data) return;
-    await pushFileEntry(userId, workspaceName, newPath, data.file_type ?? "md", data.content ?? "");
-    await removeCloudEntry(userId, workspaceName, oldPath, false);
-    return;
-  }
-
-  const { data, error } = await supabase
-    .from("synced_files")
-    .select("path, is_folder, file_type, content")
-    .eq("user_id", userId)
-    .eq("workspace_name", workspaceName)
-    .or(`path.eq.${oldPath},path.like.${oldPath}/%`);
-  if (error) throw error;
-
-  for (const row of (data ?? []) as SyncedFileFullRow[]) {
-    const rewritten = row.path === oldPath ? newPath : `${newPath}${row.path.slice(oldPath.length)}`;
-    if (row.is_folder) await pushFolderEntry(userId, workspaceName, rewritten);
-    else await pushFileEntry(userId, workspaceName, rewritten, row.file_type ?? "md", row.content ?? "");
-  }
-  await removeCloudEntry(userId, workspaceName, oldPath, true);
+  if (oldPath === newPath) return;
+  if (await cloudPathTaken(userId, workspaceName, newPath)) throw new CloudNameTakenError(newPath);
+  await renameCloudEntryInPlace(userId, workspaceName, oldPath, workspaceName, newPath, isFolder);
 }

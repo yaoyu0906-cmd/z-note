@@ -18,7 +18,7 @@ import {
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useUIStore } from "@/lib/store/useUIStore";
-import { useSyncStore, computeIsSynced } from "@/lib/store/useSyncStore";
+import { useSyncStore, computeIsSynced, resyncAfterMove } from "@/lib/store/useSyncStore";
 import { IconButton } from "@/components/ui";
 import { FileContextMenu } from "@/components/workspace/FileContextMenu";
 import { FolderContextMenu } from "@/components/workspace/FolderContextMenu";
@@ -305,7 +305,14 @@ export function FileTree({ workspaceId }: FileTreeProps) {
     // reflects the new one right after the move resolves.
     if (payload.kind === "file") {
       const wasActiveRoute = pathname === `/note/${encodeURIComponent(payload.noteId)}`;
+      const before = useWorkspaceStore.getState().notes.find((n) => n.id === payload.noteId);
+      const wasSynced = !!before?.workspaceId && useSyncStore.getState().isSynced(before.workspaceId, before.path);
       await moveNote(payload.noteId, workspaceId, targetPath);
+      // Same as "Move to…": keep the cloud copy (and its shares) in step.
+      if (before?.workspaceId && wasSynced) {
+        const fileName = before.path.split("/").pop()!;
+        resyncAfterMove(before.workspaceId, before.path, workspaceId, targetPath ? `${targetPath}/${fileName}` : fileName, false);
+      }
       if (wasActiveRoute) {
         const activeId = useTabsStore.getState().activeTabByPane.primary;
         if (activeId && activeId !== payload.noteId) router.replace(`/note/${encodeURIComponent(activeId)}`);
@@ -313,7 +320,9 @@ export function FileTree({ workspaceId }: FileTreeProps) {
     } else {
       const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
       const wasActiveRoute = activeIdBefore && pathname === `/note/${encodeURIComponent(activeIdBefore)}`;
-      await moveFolder({ workspaceId: payload.workspaceId, path: payload.path }, workspaceId, targetPath);
+      const wasSynced = useSyncStore.getState().isSynced(payload.workspaceId, payload.path);
+      const newPath = await moveFolder({ workspaceId: payload.workspaceId, path: payload.path }, workspaceId, targetPath);
+      if (wasSynced && newPath) resyncAfterMove(payload.workspaceId, payload.path, workspaceId, newPath, true);
       if (wasActiveRoute) {
         const activeIdAfter = useTabsStore.getState().activeTabByPane.primary;
         if (activeIdAfter && activeIdAfter !== activeIdBefore) {

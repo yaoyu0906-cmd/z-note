@@ -3,6 +3,7 @@ import type { CanvasCamera, CanvasDocument, CanvasElement, CanvasToolId, Point }
 import { DEFAULT_CAMERA, emptyCanvasDocument, isPathElement } from "@/lib/canvas/types";
 import { DEFAULT_STYLE, newElementId, type CanvasStyle } from "@/lib/canvas/elementFactory";
 import { getCombinedBounds } from "@/lib/canvas/geometry";
+import { applyCanvasOps, type CanvasOps } from "@/lib/collab/merge";
 
 const MAX_HISTORY = 100;
 const MIN_ZOOM = 0.1;
@@ -109,6 +110,33 @@ export function useCanvasEditorState(initialDocument: CanvasDocument) {
       return snapshot.elements;
     });
   }, [markDirty]);
+
+  /**
+   * A collaborator's change. Not an undo step of its own, and folded into
+   * every saved undo/redo state too — so undoing only ever reverts THIS
+   * person's own edits, never someone else's work.
+   */
+  const applyRemoteOps = useCallback(
+    (ops: CanvasOps) => {
+      setElementsInternal((prev) => applyCanvasOps(prev, ops));
+      past.current = past.current.map((snap) => ({ elements: applyCanvasOps(snap.elements, ops) }));
+      future.current = future.current.map((snap) => ({ elements: applyCanvasOps(snap.elements, ops) }));
+      if (interactionStartSnapshot.current) {
+        interactionStartSnapshot.current = { elements: applyCanvasOps(interactionStartSnapshot.current.elements, ops) };
+      }
+      markDirty();
+    },
+    [markDirty]
+  );
+
+  /** Replaces the elements with an already-merged set (no undo step). */
+  const replaceElements = useCallback(
+    (next: CanvasElement[]) => {
+      setElementsInternal(next);
+      markDirty();
+    },
+    [markDirty]
+  );
 
   const canUndo = past.current.length > 0;
   const canRedo = future.current.length > 0;
@@ -350,6 +378,8 @@ export function useCanvasEditorState(initialDocument: CanvasDocument) {
 
     toDocument,
     loadDocument,
+    applyRemoteOps,
+    replaceElements,
   };
 }
 

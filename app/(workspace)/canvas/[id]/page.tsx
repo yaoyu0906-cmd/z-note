@@ -6,6 +6,8 @@ import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { NoteEditorRouter } from "@/components/editor/NoteEditorRouter";
 import { isCloudNoteId, loadCloudNote } from "@/lib/cloudNote";
+import { isCollabNoteId } from "@/lib/collab/ids";
+import { loadCollabNote } from "@/lib/collab/collabNote";
 import type { Note } from "@/lib/types/note";
 
 function draftCanvas(id: string): Note {
@@ -31,19 +33,31 @@ export default function CanvasPage() {
   const setActiveTab = useTabsStore((s) => s.setActiveTab);
 
   const decodedId = useMemo(() => decodeURIComponent(params.id), [params.id]);
-  const isCloudOnly = isCloudNoteId(decodedId);
+  // Notes that don't live in a local workspace and must be fetched first:
+  // your own cloud-only files, and files someone shared with you.
+  const isSharedWithMe = isCollabNoteId(decodedId);
+  const isCloudOnly = isCloudNoteId(decodedId) || isSharedWithMe;
   const localNote = notes.find((n) => n.id === decodedId);
 
   const [cloudNote, setCloudNote] = useState<Note | null>(null);
   const [cloudLoading, setCloudLoading] = useState(isCloudOnly);
   const [cloudMissing, setCloudMissing] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isCloudOnly || localNote) return;
     let cancelled = false;
     setCloudLoading(true);
     setCloudMissing(false);
-    loadCloudNote(decodedId).then((note) => {
+    setRemoteError(null);
+    const load = isSharedWithMe
+      ? loadCollabNote(decodedId).then((r) => {
+          if ("note" in r) return r.note;
+          setRemoteError(r.error);
+          return null;
+        })
+      : loadCloudNote(decodedId);
+    load.then((note) => {
       if (cancelled) return;
       setCloudNote(note);
       setCloudMissing(!note);
@@ -52,6 +66,7 @@ export default function CanvasPage() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decodedId, isCloudOnly, localNote]);
 
   const note = isCloudOnly ? localNote ?? cloudNote : localNote ?? draftCanvas(decodedId);
@@ -65,10 +80,10 @@ export default function CanvasPage() {
   }, [note?.id]);
 
   if (isCloudOnly && !localNote && cloudLoading) {
-    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">Loading from the cloud…</div>;
+    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{isSharedWithMe ? "Loading shared canvas…" : "Loading from the cloud…"}</div>;
   }
   if (isCloudOnly && !localNote && cloudMissing) {
-    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">This canvas isn't available — it may have been removed from the cloud.</div>;
+    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{remoteError ?? "This canvas isn't available — it may have been removed from the cloud."}</div>;
   }
   if (!note) return null;
 

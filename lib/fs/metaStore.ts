@@ -20,6 +20,11 @@ export interface WorkspaceMeta {
   favorites: string[];
   /** Folder paths marked as favorite. */
   favoriteFolders: string[];
+  /** Which cloud workspace this folder syncs to (synced_files.workspace_name).
+   *  Either the folder's name, for cloud copies made before this existed,
+   *  or "ws:<workspaceId>". Absent until the app assigns one after sign-in
+   *  — see lib/store/useCloudWorkspaceStore.ts. */
+  cloudKey?: string;
 }
 
 export function emptyMeta(workspaceId: string): WorkspaceMeta {
@@ -38,6 +43,7 @@ export async function readWorkspaceMeta(dirHandle: FileSystemDirectoryHandle): P
       noteTags: parsed.noteTags && typeof parsed.noteTags === "object" ? parsed.noteTags : {},
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
       favoriteFolders: Array.isArray(parsed.favoriteFolders) ? parsed.favoriteFolders : [],
+      ...(typeof parsed.cloudKey === "string" && parsed.cloudKey ? { cloudKey: parsed.cloudKey } : {}),
     };
   } catch {
     // File doesn't exist yet, or isn't valid JSON — treat as "no metadata".

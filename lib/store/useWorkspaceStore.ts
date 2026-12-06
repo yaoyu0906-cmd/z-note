@@ -62,6 +62,8 @@ interface WorkspaceEntry {
   expandedFolders: Record<string, boolean>;
   /** Folder paths marked as favorite (persisted alongside file favorites/tags). */
   favoriteFolders: string[];
+  /** Cloud workspace key (see WorkspaceMeta.cloudKey); null until assigned. */
+  cloudKey: string | null;
 }
 
 /** Walks a folder, reads (or creates) its `.z-note-meta.json` sidecar for
@@ -108,6 +110,7 @@ async function loadWorkspaceContents(dirHandle: FileSystemDirectoryHandle) {
     folderHandles,
     expandedFolders: {},
     favoriteFolders: meta.favoriteFolders,
+    cloudKey: meta.cloudKey ?? null,
   };
 
   return { entry, notes, tags, fileHandles };
@@ -131,7 +134,14 @@ async function persistWorkspaceMeta(workspaceId: string | undefined, state: Work
     if (n.tagIds.length > 0) noteTags[n.path] = n.tagIds;
     if (n.isFavorite) favorites.push(n.path);
   }
-  const meta: WorkspaceMeta = { workspaceId, tags, noteTags, favorites, favoriteFolders: entry.favoriteFolders };
+  const meta: WorkspaceMeta = {
+    workspaceId,
+    tags,
+    noteTags,
+    favorites,
+    favoriteFolders: entry.favoriteFolders,
+    ...(entry.cloudKey ? { cloudKey: entry.cloudKey } : {}),
+  };
   await writeWorkspaceMeta(entry.dirHandle, meta);
 }
 
@@ -161,6 +171,9 @@ interface WorkspaceState {
   refreshWorkspace: (workspaceId: string) => Promise<void>;
   refreshWorkspaceTreeOnly: (workspaceId: string) => Promise<void>;
   setActiveWorkspace: (workspaceId: string) => void;
+  /** Records which cloud workspace this folder syncs to, in memory and in
+   *  its hidden metadata file. */
+  setWorkspaceCloudKey: (workspaceId: string, cloudKey: string) => Promise<void>;
   getFileHandle: (noteId: string) => FileSystemFileHandle | undefined;
   /** Registers a handle for a note that didn't come from the normal
    *  workspace-open/createNote flow — currently only used by the Scratch
@@ -176,12 +189,15 @@ interface WorkspaceState {
    *  ignored. */
   moveNote: (noteId: string, targetWorkspaceId: string, targetFolderPath: string) => Promise<void>;
   /** Moves an entire folder (and everything inside it, recursively) into
-   *  another folder — same workspace or a different one. */
+   *  another folder — same workspace or a different one. With `newName`,
+   *  it is also (or only) renamed. Resolves to the folder's final path, or
+   *  null if nothing moved. */
   moveFolder: (
     source: { workspaceId: string; path: string },
     targetWorkspaceId: string,
-    targetFolderPath: string
-  ) => Promise<void>;
+    targetFolderPath: string,
+    newName?: string
+  ) => Promise<string | null>;
 
   toggleFavorite: (noteId: string) => void;
   recentNoteIds: string[];
@@ -191,7 +207,10 @@ interface WorkspaceState {
   addQuickNote: (text: string) => Promise<void>;
 
   createNote: (title: string, type: NoteType, workspaceId?: string, folderPath?: string) => Promise<Note>;
-  renameNote: (noteId: string, updates: { title?: string; path?: string }) => Promise<void>;
+  /** Renames a note's title and/or file. Resolves to the note's id
+   *  afterwards — a new one when its file path changed, since ids are built
+   *  from the path (see compositeId). */
+  renameNote: (noteId: string, updates: { title?: string; path?: string }) => Promise<string>;
   deleteNote: (noteId: string) => Promise<void>;
   deleteFolder: (workspaceId: string, path: string) => Promise<void>;
 
@@ -398,6 +417,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setActiveWorkspace: (workspaceId) => set({ activeWorkspaceId: workspaceId }),
 
+  setWorkspaceCloudKey: async (workspaceId, cloudKey) => {
+    set((s) => ({ workspaces: s.workspaces.map((w) => (w.id === workspaceId ? { ...w, cloudKey } : w)) }));
+    await persistWorkspaceMeta(workspaceId, get());
+  },
+
   toggleFolder: (workspaceId, path) =>
     set((s) => ({
       workspaces: s.workspaces.map((w) =>
@@ -502,31 +526,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  moveFolder: async (source, targetWorkspaceId, targetFolderPath) => {
+  moveFolder: async (source, targetWorkspaceId, targetFolderPath, newName) => {
     const state = get();
     const sourceEntry = state.workspaces.find((w) => w.id === source.workspaceId);
     const targetEntry = state.workspaces.find((w) => w.id === targetWorkspaceId);
-    if (!sourceEntry || !targetEntry) return;
+    if (!sourceEntry || !targetEntry) return null;
+    const renameTo = newName === undefined ? null : sanitizeFileName(newName);
+    if (renameTo === "") return null;
+    const renaming = renameTo !== null && renameTo !== pathBasename(source.path);
 
     // Refuse to move a folder into itself or one of its own descendants.
     if (
       targetWorkspaceId === source.workspaceId &&
       (targetFolderPath === source.path || targetFolderPath.startsWith(`${source.path}/`))
     ) {
-      return;
+      return null;
     }
     const sourceParentPath = pathDirname(source.path);
-    if (targetWorkspaceId === source.workspaceId && sourceParentPath === targetFolderPath) return;
+    if (targetWorkspaceId === source.workspaceId && sourceParentPath === targetFolderPath && !renaming) return null;
 
     const sourceDirHandle = sourceEntry.folderHandles[source.path];
-    if (!sourceDirHandle) return;
+    if (!sourceDirHandle) return null;
 
     try {
       const targetParentDir =
         targetEntry.folderHandles[targetFolderPath] ??
         (await getOrCreateNestedDirectory(targetEntry.dirHandle, targetFolderPath));
       const baseName = pathBasename(source.path);
-      const finalName = await getUniqueName(targetParentDir, baseName, "folder");
+      const finalName = await getUniqueName(targetParentDir, renameTo ?? baseName, "folder");
       const newRootDir = await targetParentDir.getDirectoryHandle(finalName, { create: true });
       const newRootPath = targetFolderPath ? `${targetFolderPath}/${finalName}` : finalName;
 
@@ -615,8 +642,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const workspacesToRefresh = new Set([sourceEntry.id, targetEntry.id]);
       for (const id of workspacesToRefresh) await get().refreshWorkspaceTreeOnly(id);
       for (const id of workspacesToRefresh) await persistWorkspaceMeta(id, get());
+      return newRootPath;
     } catch (err) {
       console.error("Failed to move folder.", err);
+      return null;
     }
   },
 
@@ -737,7 +766,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   renameNote: async (noteId, updates) => {
     const state = get();
     const note = state.notes.find((n) => n.id === noteId);
-    if (!note) return;
+    if (!note) return noteId;
     const entry = note.workspaceId ? state.workspaces.find((w) => w.id === note.workspaceId) : undefined;
 
     let newPath = updates.path ?? note.path;
@@ -748,9 +777,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const newName = pathBasename(newPath);
       try {
         if (oldParentPath === newParentPath) {
-          // Simple rename within the same folder.
+          // Simple rename within the same folder. Never onto another
+          // existing file (that would overwrite it): pick a free name like
+          // "name (2)" instead, the same as moves do.
           const parentHandle = entry.folderHandles[oldParentPath] ?? entry.dirHandle;
-          const newHandle = await renameFile(parentHandle, pathBasename(note.path), newName);
+          const freeName =
+            newName.toLowerCase() === pathBasename(note.path).toLowerCase()
+              ? newName
+              : await getUniqueName(parentHandle, newName, "file");
+          newPath = oldParentPath ? `${oldParentPath}/${freeName}` : freeName;
+          const newHandle = await renameFile(parentHandle, pathBasename(note.path), freeName);
           set((s) => ({ fileHandles: { ...s.fileHandles, [noteId]: newHandle } }));
         } else {
           // The target folder changed too — move the file: write its
@@ -759,7 +795,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           const contents = oldHandle ? await readFile(oldHandle) : "";
           const newParentHandle =
             entry.folderHandles[newParentPath] ?? (await getOrCreateNestedDirectory(entry.dirHandle, newParentPath));
-          const newHandle = await createFile(newParentHandle, newName);
+          const freeName = await getUniqueName(newParentHandle, newName, "file");
+          newPath = newParentPath ? `${newParentPath}/${freeName}` : freeName;
+          const newHandle = await createFile(newParentHandle, freeName);
           await writeFile(newHandle, contents);
           const oldParentHandle = entry.folderHandles[oldParentPath] ?? entry.dirHandle;
           await oldParentHandle.removeEntry(pathBasename(note.path));
@@ -771,13 +809,59 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
 
-    set((s) => ({
-      notes: s.notes.map((n) =>
-        n.id === noteId
-          ? { ...n, title: updates.title ?? n.title, path: newPath, updatedAt: new Date().toISOString() }
-          : n
-      ),
-    }));
+    // A real on-disk note's id is "<workspaceId>::<path>", so a new path
+    // means a new id — the same thing moveNote does. Keeping the old id
+    // would leave the open tab pointing at a note that vanishes the next
+    // time the folder is re-read from disk.
+    const newId =
+      note.workspaceId && newPath !== note.path && noteId === compositeId(note.workspaceId, note.path)
+        ? compositeId(note.workspaceId, newPath)
+        : noteId;
+    const newTitle = updates.title ?? note.title;
+
+    set((s) => {
+      const notes = s.notes.map((n) =>
+        n.id === noteId ? { ...n, id: newId, title: newTitle, path: newPath, updatedAt: new Date().toISOString() } : n
+      );
+      if (newId === noteId) return { notes };
+      const fileHandles = { ...s.fileHandles };
+      if (fileHandles[noteId]) {
+        fileHandles[newId] = fileHandles[noteId];
+        delete fileHandles[noteId];
+      }
+      const noteContents = { ...s.noteContents };
+      if (noteId in noteContents) {
+        noteContents[newId] = noteContents[noteId];
+        delete noteContents[noteId];
+      }
+      return {
+        notes,
+        fileHandles,
+        noteContents,
+        recentNoteIds: s.recentNoteIds.map((id) => (id === noteId ? newId : id)),
+      };
+    });
+    if (newId !== noteId) {
+      // Carry unsaved edits over to the new id.
+      useDraftStore.setState((d) => {
+        const drafts = { ...d.drafts };
+        const savedContent = { ...d.savedContent };
+        if (noteId in drafts) {
+          drafts[newId] = drafts[noteId];
+          delete drafts[noteId];
+        }
+        if (noteId in savedContent) {
+          savedContent[newId] = savedContent[noteId];
+          delete savedContent[noteId];
+        }
+        return { drafts, savedContent };
+      });
+      const wasDirty = useTabsStore.getState().tabs.find((t) => t.id === noteId)?.isDirty ?? false;
+      useTabsStore.getState().renameTabId(noteId, newId, newTitle);
+      useTabsStore.getState().setDirty(newId, wasDirty);
+    } else if (updates.title) {
+      useTabsStore.getState().renameTabId(noteId, noteId, newTitle);
+    }
     if (note.hasLocalHandle && entry) get().refreshWorkspaceTreeOnly(entry.id);
     if (note.workspaceId) persistWorkspaceMeta(note.workspaceId, get());
 
@@ -790,6 +874,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const { resyncAfterMove } = await import("@/lib/store/useSyncStore");
       resyncAfterMove(note.workspaceId, note.path, note.workspaceId, newPath, false);
     }
+    return newId;
   },
 
   deleteNote: async (noteId) => {

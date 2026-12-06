@@ -12,7 +12,14 @@ import { useSettingsStore } from "@/lib/store/useSettingsStore";
 // thing that calls those functions on its own initiative. Overlapping
 // saves for the same note (e.g. a slow cloud push still running from the
 // last tick) are guarded centrally in useActiveEditorStore.registerSave,
-// not here.
+// not here — autosave passes `background: true`, which means "skip me if
+// a save is already running" rather than queueing behind it.
+//
+// Autosave only ever WRITES what the editor holds at the moment a save
+// starts; nothing in this path (or in the editors' save callbacks) sets,
+// restores or resets editor text. The text on screen is the source of
+// truth, and a save finishing only records "this snapshot is safely
+// stored" (useDraftStore.markSnapshotSaved).
 const AUTOSAVE_INTERVAL_MS = 5_000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -29,6 +36,6 @@ export function startAutosave(): void {
     const dirtyIds = useDraftStore.getState().dirtyNoteIds();
     if (dirtyIds.length === 0) return;
     const { saveFns } = useActiveEditorStore.getState();
-    dirtyIds.forEach((id) => saveFns[id]?.());
+    dirtyIds.forEach((id) => void saveFns[id]?.({ background: true }));
   }, AUTOSAVE_INTERVAL_MS);
 }

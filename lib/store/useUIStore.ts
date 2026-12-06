@@ -1,6 +1,13 @@
 import { create } from "zustand";
+import type { ShareTarget } from "@/lib/collab/shareTarget";
 
 interface UIState {
+  /** The item whose Share dialog is open, when opened from a right-click
+   *  menu (menus close on click, so the dialog lives in AppShell). */
+  shareTarget: ShareTarget | null;
+  openShare: (target: ShareTarget) => void;
+  closeShare: () => void;
+
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
 
@@ -12,6 +19,15 @@ interface UIState {
 
   aiPanelOpen: boolean;
   setAIPanelOpen: (open: boolean) => void;
+
+  /** Opens the AI panel with a prompt ready to send — used by the home
+   *  page's "Ask AI anything" entry. `aiPanelRequestId` bumps on every
+   *  call so AppShell can key the panel and force a fresh auto-send even
+   *  if it's already open, without losing conversation history (that
+   *  lives in useAIConversationStore, independent of the component). */
+  pendingAIPrompt: string | null;
+  aiPanelRequestId: number;
+  askAI: (prompt: string) => void;
 
   /** null = closed. workspaceId null means "use the active workspace" —
    *  used by the global "+" (Sidebar/Command Palette/shortcut), which
@@ -30,6 +46,10 @@ interface UIState {
 }
 
 export const useUIStore = create<UIState>((set) => ({
+  shareTarget: null,
+  openShare: (shareTarget) => set({ shareTarget }),
+  closeShare: () => set({ shareTarget: null }),
+
   commandPaletteOpen: false,
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
 
@@ -41,6 +61,11 @@ export const useUIStore = create<UIState>((set) => ({
 
   aiPanelOpen: false,
   setAIPanelOpen: (aiPanelOpen) => set({ aiPanelOpen }),
+
+  pendingAIPrompt: null,
+  aiPanelRequestId: 0,
+  askAI: (prompt) =>
+    set((state) => ({ aiPanelOpen: true, pendingAIPrompt: prompt, aiPanelRequestId: state.aiPanelRequestId + 1 })),
 
   newFileDialogTarget: null,
   openNewFileDialog: (target) =>

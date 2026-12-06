@@ -9,13 +9,16 @@ export interface AuthUser {
    *  with Google, otherwise null (falls back to the initials placeholder). */
   avatarUrl: string | null;
   provider: "email" | "google";
+  /** Display name shown to collaborators — the Google profile name when
+   *  there is one, otherwise the part of the email before the "@". */
+  name: string;
 }
 
 function toAuthUser(supabaseUser: {
   id: string;
   email?: string | null;
   app_metadata?: { provider?: string };
-  user_metadata?: { avatar_url?: string; picture?: string };
+  user_metadata?: { avatar_url?: string; picture?: string; full_name?: string; name?: string };
 }): AuthUser {
   const provider = supabaseUser.app_metadata?.provider === "google" ? "google" : "email";
   return {
@@ -26,6 +29,11 @@ function toAuthUser(supabaseUser: {
     // prefer the custom upload if the user has set one.
     avatarUrl: supabaseUser.user_metadata?.avatar_url ?? supabaseUser.user_metadata?.picture ?? null,
     provider,
+    name:
+      supabaseUser.user_metadata?.full_name ||
+      supabaseUser.user_metadata?.name ||
+      (supabaseUser.email ?? "").split("@")[0] ||
+      "Someone",
   };
 }
 
@@ -86,8 +94,33 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   signUpWithPassword: async (email, password) => {
     const supabase = createClient();
     set({ error: null });
-    const { error } = await supabase.auth.signUp({ email, password });
-    if (error) set({ error: error.message });
+    const { data, error } = await supabase.auth.signUp({ email, password });
+    if (error) {
+      set({ error: error.message });
+      return;
+    }
+
+    // Supabase deliberately doesn't return an error for an email that's
+    // already registered under ANY method — including a Google-only
+    // account with no password set — to avoid leaking which emails
+    // exist. Instead it returns what looks like a normal success with an
+    // empty `identities` array on the user object. Without this check,
+    // that reads as "signup worked," leaving the person thinking they
+    // made a new account when the email is already taken (this was
+    // exactly how a same-email Google account and a new email/password
+    // account could both end up existing side by side).
+    if (data.user && data.user.identities?.length === 0) {
+      // Some project configurations still hand back an active session
+      // in this case (e.g. email confirmation disabled) — sign it out
+      // immediately rather than leaving the person logged into an
+      // ambiguous, possibly-duplicate account.
+      if (data.session) await supabase.auth.signOut();
+      set({
+        status: "signed-out",
+        user: null,
+        error: "An account with this email already exists — try signing in instead (it may be linked to Google).",
+      });
+    }
   },
 
   signInWithGoogle: async () => {

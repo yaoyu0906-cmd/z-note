@@ -3,18 +3,20 @@
 import { useState } from "react";
 import { Input, Button } from "@/components/ui";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
+import { useUIStore } from "@/lib/store/useUIStore";
 
-/**
- * Structural placeholder for the AI chat surface on Home. Wire this up to
- * `lib/ai/providers.ts` + the decrypted key from the vault once auth is in
- * place — mirrors the same complete() call used by MarkdownEditor's rewrite
- * actions and useGhostText, so there's one call path to keep consistent.
- */
 export function AIChatEntry() {
   const [prompt, setPrompt] = useState("");
   const chatEnabled = useSettingsStore((s) => s.aiFeatureFlags.chat);
+  const askAI = useUIStore((s) => s.askAI);
 
   if (!chatEnabled) return null;
+
+  function handleAsk() {
+    if (!prompt.trim()) return;
+    askAI(prompt.trim());
+    setPrompt("");
+  }
 
   return (
     <div className="rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark p-3">
@@ -23,9 +25,10 @@ export function AIChatEntry() {
         <Input
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && handleAsk()}
           placeholder="Summarize my week, find related notes, draft an outline…"
         />
-        <Button size="md" disabled>
+        <Button size="md" onClick={handleAsk} disabled={!prompt.trim()}>
           Ask
         </Button>
       </div>
