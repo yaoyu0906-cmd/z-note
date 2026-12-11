@@ -13,6 +13,8 @@ import { MoveDestinationList } from "@/components/workspace/MoveDestinationList"
 import { SyncDeleteDialog } from "@/components/workspace/SyncDeleteDialog";
 import { CATPPUCCIN_MOCHA_COLORS } from "@/lib/editor/catppuccinMocha";
 import type { Note } from "@/lib/types/note";
+import { useRenameNote } from "@/lib/useRenameNote";
+import { fileNameProblem } from "@/lib/fileName";
 
 interface FileContextMenuProps {
   note: Note;
@@ -47,6 +49,11 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
   const [showMoveList, setShowMoveList] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [syncDeleteOpen, setSyncDeleteOpen] = useState(false);
+  const [renamingFile, setRenamingFile] = useState(false);
+  const fileBaseName = (note.path.split("/").pop() ?? note.path).replace(/\.[^.]+$/, "");
+  const [fileNameValue, setFileNameValue] = useState(fileBaseName);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const renameFile = useRenameNote();
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -80,6 +87,35 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
   function commitRename(tagId: string) {
     if (renameValue.trim()) renameTag(tagId, renameValue.trim());
     setRenamingTagId(null);
+  }
+
+  /** Renames the file itself (same folder, same type). Never overwrites:
+   *  a taken name becomes "name (2)", as everywhere else. */
+  async function commitFileRename() {
+    const typed = fileNameValue.trim();
+    if (!typed || typed === fileBaseName) {
+      setRenamingFile(false);
+      return;
+    }
+    const problem = fileNameProblem(typed);
+    if (problem) {
+      setRenameError(problem);
+      return;
+    }
+    const ext = /\.[^./]+$/.exec(note.path)?.[0] ?? "";
+    const folder = note.path.includes("/") ? note.path.slice(0, note.path.lastIndexOf("/")) : "";
+    const newPath = folder ? `${folder}/${typed}${ext}` : `${typed}${ext}`;
+    await renameFile(note.id, { path: newPath, title: typed });
+    onClose();
+  }
+
+  /** After the open note goes away, show whichever tab is now active
+   *  (or home if none), so the page and the highlighted tab agree. */
+  function leaveDeletedNote() {
+    const next = useTabsStore.getState().activeTabByPane.primary;
+    const nextTab = next ? useTabsStore.getState().tabs.find((t) => t.id === next) : undefined;
+    if (nextTab) router.push(`${nextTab.type === "canvas" ? "/canvas" : "/note"}/${encodeURIComponent(nextTab.id)}`);
+    else router.push("/");
   }
 
   async function handleMove(workspaceId: string, folderPath: string) {
@@ -116,7 +152,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
     }
     const wasActiveRoute = pathname === `${routeBase}/${encodeURIComponent(note.id)}`;
     await deleteNote(note.id);
-    if (wasActiveRoute) router.push("/");
+    if (wasActiveRoute) leaveDeletedNote();
     onClose();
   }
 
@@ -128,12 +164,28 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
     }
     if (target === "local" || target === "both") {
       await deleteNote(note.id);
-      if (wasActiveRoute) router.push("/");
+      if (wasActiveRoute) leaveDeletedNote();
     }
     onClose();
   }
 
   const activeColorTag = tags.find((t) => t.id === colorPickerTagId);
+
+  // While the "delete from where?" dialog is up, the menu itself is hidden
+  // so it doesn't sit behind the dialog.
+  if (syncDeleteOpen) {
+    return (
+      <SyncDeleteDialog
+        open
+        name={note.title}
+        onClose={() => {
+          setSyncDeleteOpen(false);
+          onClose();
+        }}
+        onDelete={handleSyncDelete}
+      />
+    );
+  }
 
   return (
     <div
@@ -232,6 +284,43 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
 
       {note.hasLocalHandle && (
         <div className="border-t border-line dark:border-lineDark pt-1 mt-1">
+          {renamingFile ? (
+            <div className="px-3 py-1">
+              <div className="flex items-center gap-1">
+                <input
+                  autoFocus
+                  aria-label="New file name"
+                  value={fileNameValue}
+                  onChange={(e) => {
+                    setFileNameValue(e.target.value);
+                    setRenameError(null);
+                  }}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void commitFileRename();
+                    if (e.key === "Escape") setRenamingFile(false);
+                  }}
+                  className="flex-1 min-w-0 text-sm bg-transparent border-b border-accent dark:border-accentDark outline-none text-ink dark:text-inkDark"
+                />
+                <button onClick={() => void commitFileRename()} aria-label="Rename" className="text-accent dark:text-accentDark shrink-0">
+                  <Check size={14} />
+                </button>
+              </div>
+              {renameError && <p className="pt-1 text-xs text-red-600 dark:text-red-400">{renameError}</p>}
+            </div>
+          ) : (
+            <button
+              onClick={() => {
+                setFileNameValue(fileBaseName);
+                setRenamingFile(true);
+              }}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
+            >
+              <Pencil size={14} className="shrink-0" />
+              Rename
+            </button>
+          )}
+
           <button
             onClick={() => setShowMoveList((v) => !v)}
             className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
@@ -297,12 +386,6 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
         />
       )}
 
-      <SyncDeleteDialog
-        open={syncDeleteOpen}
-        name={note.title}
-        onClose={() => setSyncDeleteOpen(false)}
-        onDelete={handleSyncDelete}
-      />
     </div>
   );
 }

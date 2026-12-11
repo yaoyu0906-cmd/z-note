@@ -38,6 +38,11 @@ export function formatBytes(bytes: number): string {
  *  aggregate isn't worth the extra RPC function for this cap. */
 export async function fetchCloudUsageBytes(userId: string): Promise<number> {
   const supabase = createClient();
+  // Added up in the database (supabase/cloud_usage.sql) — no file content
+  // is downloaded. Until that add-on has been run, fall back to the old
+  // way below.
+  const rpc = await supabase.rpc("cloud_usage_bytes");
+  if (!rpc.error && rpc.data != null) return Number(rpc.data);
   const { data, error } = await supabase
     .from("synced_files")
     .select("content")

@@ -143,10 +143,15 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   // Load real file content once the handle resolves (mirrors RichNoteEditor/MarkdownEditor).
   useEffect(() => {
     if (!handle) return;
+    let cancelled = false;
     readFile(handle).then((text) => {
+      if (cancelled) return;
       if (text) setLoadedContent(text);
       setContentReady(true);
     });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle]);
 
@@ -602,7 +607,9 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
           <CanvasSurface
             state={state}
             settings={canvasSettings}
-            readOnly={mode === "view"}
+            // No drawing until the file has loaded: it would be saved over
+            // the real canvas.
+            readOnly={mode === "view" || !contentReady}
             onContextMenu={handleContextMenu}
             onOpenFileLink={handleOpenFileLink}
             onViewImageFullscreen={setFullscreenImage}

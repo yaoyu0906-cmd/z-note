@@ -66,7 +66,7 @@ export function extractPlainText(content: string, type: Note["type"]): string {
 /** Reads the freshest available content for a note: an in-progress draft
  *  first (same source editors use — see useDraftStore), then disk via its
  *  file handle, then the in-memory fallback used for cloud/mock notes. */
-async function readNoteContent(note: Note): Promise<string> {
+export async function readNoteContent(note: Note): Promise<string> {
   const draft = useDraftStore.getState().getDraft(note.id);
   if (draft !== undefined) return draft;
 

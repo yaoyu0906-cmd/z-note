@@ -3,27 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { NoteEditorRouter } from "@/components/editor/NoteEditorRouter";
 import { isCloudNoteId, loadCloudNote } from "@/lib/cloudNote";
 import { isCollabNoteId } from "@/lib/collab/ids";
 import { loadCollabNote } from "@/lib/collab/collabNote";
 import type { Note } from "@/lib/types/note";
-
-function draftCanvas(id: string): Note {
-  const now = new Date().toISOString();
-  return {
-    id,
-    title: "Untitled Canvas",
-    type: "canvas",
-    path: `${id}.canvas`,
-    tagIds: [],
-    isFavorite: false,
-    createdAt: now,
-    updatedAt: now,
-    hasLocalHandle: false,
-  };
-}
+import { MissingNoteMessage, safeDecode, useMissingNote } from "@/lib/useMissingNote";
 
 export default function CanvasPage() {
   const params = useParams<{ id: string }>();
@@ -32,7 +19,7 @@ export default function CanvasPage() {
   const openTab = useTabsStore((s) => s.openTab);
   const setActiveTab = useTabsStore((s) => s.setActiveTab);
 
-  const decodedId = useMemo(() => decodeURIComponent(params.id), [params.id]);
+  const decodedId = useMemo(() => safeDecode(params.id), [params.id]);
   // Notes that don't live in a local workspace and must be fetched first:
   // your own cloud-only files, and files someone shared with you.
   const isSharedWithMe = isCollabNoteId(decodedId);
@@ -43,9 +30,14 @@ export default function CanvasPage() {
   const [cloudLoading, setCloudLoading] = useState(isCloudOnly);
   const [cloudMissing, setCloudMissing] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  // Cloud and shared notes can only be fetched once sign-in has loaded.
+  // Fetching earlier (right after a page reload) found "no user" and
+  // reported the file as unavailable for good.
+  const authStatus = useAuthStore((s) => s.status);
 
   useEffect(() => {
     if (!isCloudOnly || localNote) return;
+    if (authStatus === "loading") return;
     let cancelled = false;
     setCloudLoading(true);
     setCloudMissing(false);
@@ -67,9 +59,12 @@ export default function CanvasPage() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [decodedId, isCloudOnly, localNote]);
+  }, [decodedId, isCloudOnly, localNote, authStatus]);
 
-  const note = isCloudOnly ? localNote ?? cloudNote : localNote ?? draftCanvas(decodedId);
+  // An unknown address shows a message, never an empty canvas that would
+  // save over (or nowhere near) the real file.
+  const missing = useMissingNote(decodedId, isCloudOnly || !!localNote);
+  const note = isCloudOnly ? localNote ?? cloudNote : localNote ?? null;
 
   useEffect(() => {
     if (!note) return;
@@ -85,6 +80,7 @@ export default function CanvasPage() {
   if (isCloudOnly && !localNote && cloudMissing) {
     return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{remoteError ?? "This canvas isn't available — it may have been removed from the cloud."}</div>;
   }
+  if (missing) return <MissingNoteMessage state={missing} kind="canvas" />;
   if (!note) return null;
 
   return <NoteEditorRouter note={note} />;

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { NoteEditorRouter } from "@/components/editor/NoteEditorRouter";
 import { SCRATCH_PAD_NOTE_ID, SCRATCH_PAD_TITLE } from "@/lib/scratchPad";
@@ -12,6 +13,7 @@ import { loadCollabNote } from "@/lib/collab/collabNote";
 import { collabApi } from "@/lib/collab/api";
 import { useCollabStore } from "@/lib/store/useCollabStore";
 import type { Note } from "@/lib/types/note";
+import { MissingNoteMessage, safeDecode, useMissingNote } from "@/lib/useMissingNote";
 
 function draftNote(id: string): Note {
   const now = new Date().toISOString();
@@ -35,13 +37,18 @@ export default function NotePage() {
   const openTab = useTabsStore((s) => s.openTab);
   const setActiveTab = useTabsStore((s) => s.setActiveTab);
 
-  const decodedId = useMemo(() => decodeURIComponent(params.id), [params.id]);
+  const decodedId = useMemo(() => safeDecode(params.id), [params.id]);
   // Notes that don't live in a local workspace and must be fetched first:
   // your own cloud-only files, and files someone shared with you.
   const isSharedWithMe = isCollabNoteId(decodedId);
   const isCloudOnly = isCloudNoteId(decodedId) || isSharedWithMe;
 
-  const localNote = decodedId === "new" ? draftNote("new") : notes.find((n) => n.id === decodedId);
+  // Only "new" and the scratch pad are drafts. Any other address must be
+  // a real note: an unknown one shows a message, never an empty editor.
+  const isDraftId = decodedId === "new" || decodedId === SCRATCH_PAD_NOTE_ID;
+  const localNote = isDraftId
+    ? notes.find((n) => n.id === decodedId) ?? draftNote(decodedId)
+    : notes.find((n) => n.id === decodedId);
 
   // Cloud-only notes (synced but with no local copy on this device —
   // either never downloaded, or this browser can't use File System
@@ -52,9 +59,14 @@ export default function NotePage() {
   const [cloudLoading, setCloudLoading] = useState(isCloudOnly);
   const [cloudMissing, setCloudMissing] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  // Cloud and shared notes can only be fetched once sign-in has loaded.
+  // Fetching earlier (right after a page reload) found "no user" and
+  // reported the file as unavailable for good.
+  const authStatus = useAuthStore((s) => s.status);
 
   useEffect(() => {
     if (!isCloudOnly || localNote) return;
+    if (authStatus === "loading") return;
     let cancelled = false;
     setCloudLoading(true);
     setCloudMissing(false);
@@ -76,9 +88,10 @@ export default function NotePage() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [decodedId, isCloudOnly, localNote]);
+  }, [decodedId, isCloudOnly, localNote, authStatus]);
 
-  const note = isCloudOnly ? localNote ?? cloudNote : localNote ?? draftNote(decodedId);
+  const missing = useMissingNote(decodedId, isCloudOnly || !!localNote);
+  const note = isCloudOnly ? localNote ?? cloudNote : localNote ?? null;
 
   // A note shared with you: when the owner renames or moves it (or its
   // shared folder), pick up the new name without a reload. accessTick
@@ -117,6 +130,7 @@ export default function NotePage() {
   if (isCloudOnly && !localNote && cloudMissing) {
     return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{remoteError ?? "This file isn't available — it may have been removed from the cloud."}</div>;
   }
+  if (missing) return <MissingNoteMessage state={missing} />;
   if (!note) return null;
 
   return <NoteEditorRouter note={note} />;

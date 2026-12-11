@@ -154,6 +154,11 @@ interface WorkspaceState {
   /** Default target workspace for actions that aren't scoped to a specific
    *  Explorer section (New File dialog, Quick Note, Command Palette). */
   activeWorkspaceId: string | null;
+  /** True until the folders remembered from last time have been reopened
+   *  (or found unavailable) after a page load. Until then a note address
+   *  from one of them can't be resolved yet, which isn't the same as it
+   *  not existing. */
+  restoring: boolean;
   fileHandles: Record<string, FileSystemFileHandle>; // noteId (global) -> handle
   /** In-memory content for notes without a real file yet (e.g. quick notes
    *  saved before any folder was opened). Falls back to disk otherwise. */
@@ -228,6 +233,7 @@ interface WorkspaceState {
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   workspaces: [],
   activeWorkspaceId: null,
+  restoring: true,
   fileHandles: {},
   noteContents: {},
   notes: MOCK_NOTES,
@@ -325,8 +331,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   restoreWorkspaces: async () => {
-    if (!isFileSystemAccessSupported()) return;
     try {
+      if (!isFileSystemAccessSupported()) return;
       const handles = await getHandleList(WORKSPACES_KEY);
       if (handles.length === 0) return;
 
@@ -353,6 +359,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     } catch {
       // Nothing remembered, or permission silently denied — fall back to
       // the mock/demo state, which is already the default.
+    } finally {
+      set({ restoring: false });
     }
   },
 
@@ -734,7 +742,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         // directly inside a nested Explorer folder, not just the root.
         const targetDir =
           entry.folderHandles[folderPath] ?? (await getOrCreateNestedDirectory(entry.dirHandle, folderPath));
-        const fileName = `${sanitizeFileName(title) || id}.${extension}`;
+        // Never onto an existing file: opening it "for creation" and
+        // writing "" would blank it. Same "name (2)" rule as moves.
+        const fileName = await getUniqueName(targetDir, `${sanitizeFileName(title) || id}.${extension}`, "file");
         const handle = await createFile(targetDir, fileName);
         await writeFile(handle, "");
         hasLocalHandle = true;

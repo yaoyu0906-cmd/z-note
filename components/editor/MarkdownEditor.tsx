@@ -231,7 +231,10 @@ export function MarkdownEditor({
       return;
     }
     if (handle) {
+      // A superseded read (the effect re-ran) must not touch anything.
+      let cancelled = false;
       readFile(handle).then((text) => {
+        if (cancelled) return;
         lastSavedRef.current = text;
         // The read is asynchronous — if the person has already started
         // typing, their text stays exactly as it is; the disk content only
@@ -246,6 +249,9 @@ export function MarkdownEditor({
         useDraftStore.getState().markSaved(note.id, text);
         setContentReady(true);
       });
+      return () => {
+        cancelled = true;
+      };
     } else {
       lastSavedRef.current = initialContent ?? "";
       useDraftStore.getState().markSaved(note.id, initialContent ?? "");
@@ -540,7 +546,9 @@ export function MarkdownEditor({
                   onKeyDown={handleKeyDown}
                   onScroll={syncGutterScroll}
                   onSelect={handleSelect}
-                  readOnly={readOnly}
+                  // Not editable until the file has loaded: typing into the
+                  // still-empty box would be saved over the real file.
+                  readOnly={readOnly || !contentReady}
                   onBlur={() => setTimeout(updateSelectionToolbar, 0)}
                   spellCheck={false}
                   wrap={isMarkdown ? "off" : undefined}
@@ -550,7 +558,7 @@ export function MarkdownEditor({
                       ? "relative w-full h-full resize-none p-4 font-mono text-sm leading-6 outline-none bg-transparent text-transparent caret-ink dark:caret-inkDark placeholder:text-graphite dark:placeholder:text-graphiteDark zn-scroll whitespace-pre"
                       : "block w-full h-full resize-none p-4 font-mono text-sm leading-6 outline-none bg-paper dark:bg-paperDark text-ink dark:text-inkDark zn-scroll"
                   }
-                  placeholder={readOnly ? "" : "Start writing…"}
+                  placeholder={readOnly ? "" : contentReady ? "Start writing…" : "Loading…"}
                 />
                 {cursorMarks.length > 0 && (
                   <TextRemoteCursors ref={cursorsOverlayRef} content={content} marks={cursorMarks} wrap={!isMarkdown} />

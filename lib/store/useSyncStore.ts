@@ -92,6 +92,8 @@ interface SyncState {
  *  so two folders that happen to share a name never mix. Null until one is
  *  assigned after sign-in (useCloudWorkspaceStore.ensureKeys), and until
  *  then every sync action here is a no-op. */
+let usageTimer: ReturnType<typeof setTimeout> | null = null;
+
 function cloudWorkspaceName(workspaceId: string): string | null {
   return useWorkspaceStore.getState().workspaces.find((w) => w.id === workspaceId)?.cloudKey ?? null;
 }
@@ -143,15 +145,25 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   quotaBytes: CLOUD_QUOTA_BYTES,
   quotaMessage: null,
 
-  refreshUsage: async () => {
-    const userId = useAuthStore.getState().user?.id;
-    if (!userId) return;
-    try {
-      const usageBytes = await fetchCloudUsageBytes(userId);
-      set({ usageBytes });
-    } catch (err) {
-      console.error("Failed to load cloud storage usage.", err);
-    }
+  refreshUsage: () => {
+    // Called after every cloud save; bursts (autosave, syncing a folder
+    // file by file) collapse into one request shortly after they settle.
+    if (usageTimer) clearTimeout(usageTimer);
+    return new Promise<void>((resolve) => {
+      usageTimer = setTimeout(async () => {
+        usageTimer = null;
+        const userId = useAuthStore.getState().user?.id;
+        if (userId) {
+          try {
+            const usageBytes = await fetchCloudUsageBytes(userId);
+            set({ usageBytes });
+          } catch (err) {
+            console.error("Failed to load cloud storage usage.", err);
+          }
+        }
+        resolve();
+      }, 1500);
+    });
   },
 
   isSynced: (workspaceId, path) => computeIsSynced(get().syncedEntries, workspaceId, path),

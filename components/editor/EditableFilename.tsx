@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pencil } from "lucide-react";
 import type { NoteType } from "@/lib/types/note";
 
@@ -10,7 +10,8 @@ interface EditableFilenameProps {
   /** Fixes which extension this note keeps — editing the path only ever
    *  changes the folder/name portion, never the type of file it is. */
   type: NoteType;
-  onRename: (updates: { title?: string; path?: string }) => void;
+  /** Resolves to a message when the rename couldn't be done. */
+  onRename: (updates: { title?: string; path?: string }) => Promise<string | null | void> | void;
 }
 
 const EXTENSION: Record<NoteType, string> = {
@@ -26,29 +27,46 @@ function stripExtension(path: string): string {
   return path.replace(/\.[^./\\]+$/, "");
 }
 
-export function EditableFilename({ title, path, type, onRename }: EditableFilenameProps) {
+/**
+ * One box: the file's name (and folder, as "folder/name"). A note's title
+ * IS its file name — a separate title field used to change only the
+ * label in the tab and sidebar, which then reset to the file name on the
+ * next reload, so it looked like renaming didn't work.
+ */
+export function EditableFilename({ path, type, onRename }: EditableFilenameProps) {
   const extension = EXTENSION[type];
   const [editing, setEditing] = useState(false);
-  const [titleValue, setTitleValue] = useState(title);
   const [pathValue, setPathValue] = useState(stripExtension(path));
+  const [error, setError] = useState<string | null>(null);
+  // The message goes away after a while, or as soon as the name changes.
+  useEffect(() => {
+    if (!error) return;
+    const t = setTimeout(() => setError(null), 6000);
+    return () => clearTimeout(t);
+  }, [error]);
+  useEffect(() => setError(null), [path]);
 
   function commit() {
+    if (!editing) return;
     setEditing(false);
-    const updates: { title?: string; path?: string } = {};
-    if (titleValue.trim() && titleValue !== title) updates.title = titleValue.trim();
-
     // Whatever the person typed (including any extension-looking suffix),
     // the file always keeps its original type — only the name/folder can
-    // change here.
-    const cleanBase = stripExtension(pathValue.trim());
-    const newPath = cleanBase ? `${cleanBase}${extension}` : path;
-    if (cleanBase && newPath !== path) updates.path = newPath;
-
-    if (Object.keys(updates).length > 0) onRename(updates);
+    // change here. Empty or unchanged: nothing happens.
+    const cleanBase = stripExtension(pathValue.trim()).replace(/^\/+|\/+$/g, "");
+    const newPath = `${cleanBase}${extension}`;
+    if (!cleanBase || newPath === path) {
+      setPathValue(stripExtension(path));
+      return;
+    }
+    setError(null);
+    Promise.resolve(onRename({ path: newPath, title: cleanBase.split("/").pop() || cleanBase }))
+      .then((problem) => {
+        if (typeof problem === "string") setError(problem);
+      })
+      .catch(() => setError("Couldn't rename it. Try again."));
   }
 
   function cancel() {
-    setTitleValue(title);
     setPathValue(stripExtension(path));
     setEditing(false);
   }
@@ -56,19 +74,10 @@ export function EditableFilename({ title, path, type, onRename }: EditableFilena
   if (editing) {
     return (
       <div className="flex items-center gap-2">
-        <input
-          autoFocus
-          value={titleValue}
-          onChange={(e) => setTitleValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") commit();
-            if (e.key === "Escape") cancel();
-          }}
-          className="text-sm font-medium bg-transparent border-b border-accent dark:border-accentDark outline-none text-ink dark:text-inkDark w-40"
-          placeholder="Title"
-        />
         <div className="flex items-center gap-0.5">
           <input
+            autoFocus
+            aria-label="File name"
             value={pathValue}
             onChange={(e) => setPathValue(e.target.value)}
             onKeyDown={(e) => {
@@ -76,8 +85,9 @@ export function EditableFilename({ title, path, type, onRename }: EditableFilena
               if (e.key === "Escape") cancel();
             }}
             onBlur={commit}
-            className="text-xs font-mono bg-transparent border-b border-line dark:border-lineDark outline-none text-graphite dark:text-graphiteDark w-32"
-            placeholder="filename"
+            onFocus={(e) => e.currentTarget.select()}
+            className="text-sm font-mono bg-transparent border-b border-accent dark:border-accentDark outline-none text-ink dark:text-inkDark w-56"
+            placeholder="file name"
           />
           {/* Extension is fixed to the note's type — shown, not editable. */}
           <span className="text-xs font-mono text-graphite dark:text-graphiteDark select-none">
@@ -89,8 +99,12 @@ export function EditableFilename({ title, path, type, onRename }: EditableFilena
   }
 
   return (
+    <div className="flex items-center gap-3 min-w-0">
     <button
-      onClick={() => setEditing(true)}
+      onClick={() => {
+        setPathValue(stripExtension(path));
+        setEditing(true);
+      }}
       className="group flex items-center gap-1.5 text-left"
       title="Click to rename"
     >
@@ -100,5 +114,11 @@ export function EditableFilename({ title, path, type, onRename }: EditableFilena
         className="text-graphite dark:text-graphiteDark opacity-0 group-hover:opacity-100"
       />
     </button>
+      {error && (
+        <span role="alert" className="text-xs text-red-600 dark:text-red-400 truncate">
+          {error}
+        </span>
+      )}
+    </div>
   );
 }

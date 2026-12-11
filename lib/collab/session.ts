@@ -386,7 +386,9 @@ export class CollabSession {
       const state = await collabApi.state(this.fileId);
       if (this.stopped) return;
       if (!state.permission) {
-        this.revoke("You no longer have access to this item.");
+        // Also what happens when the owner deletes it — the server can't
+        // tell those apart for us, so the message covers both.
+        this.revoke("This item was deleted, or you no longer have access to it.");
       } else if (state.permission !== this.snapshot.permission) {
         this.setSnapshot({ permission: state.permission });
         if (this.live) void this.channel?.track(this.presencePayload());

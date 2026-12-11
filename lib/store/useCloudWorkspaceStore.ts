@@ -92,6 +92,34 @@ async function fetchCloudKeys(userId: string): Promise<Set<string>> {
   return new Set(((data ?? []) as { workspace_name: string }[]).map((r) => r.workspace_name));
 }
 
+let namesLoading: Promise<void> | null = null;
+// When the names were last loaded, and for whom: the Cloud list and the
+// folder-restore pass both ask right after a page load, a moment apart.
+// Local renames update `names` directly, so a recent copy is still right.
+let namesLoadedAt = 0;
+let namesLoadedFor: string | null = null;
+const NAMES_FRESH_MS = 10_000;
+
+async function loadNamesOnce(set: (partial: Partial<CloudWorkspaceState>) => void): Promise<void> {
+  const userId = useAuthStore.getState().user?.id;
+  if (!userId) return;
+  const { data, error } = await createClient()
+    .from("cloud_workspaces")
+    .select("workspace_key, display_name")
+    .eq("user_id", userId);
+  if (error) {
+    console.warn("Couldn't load cloud workspace names.", error.message);
+    return;
+  }
+  const names: Record<string, string> = {};
+  for (const row of (data ?? []) as { workspace_key: string; display_name: string }[]) {
+    names[row.workspace_key] = row.display_name;
+  }
+  set({ names });
+  namesLoadedAt = Date.now();
+  namesLoadedFor = userId;
+}
+
 let ensuring: Promise<void> | null = null;
 let ensureAgain = false;
 
@@ -100,21 +128,14 @@ export const useCloudWorkspaceStore = create<CloudWorkspaceState>((set, get) => 
   prompts: [],
 
   loadNames: async () => {
+    // Several parts of the app ask at once after sign-in; they share one request.
+    if (namesLoading) return namesLoading;
     const userId = useAuthStore.getState().user?.id;
-    if (!userId) return;
-    const { data, error } = await createClient()
-      .from("cloud_workspaces")
-      .select("workspace_key, display_name")
-      .eq("user_id", userId);
-    if (error) {
-      console.warn("Couldn't load cloud workspace names.", error.message);
-      return;
-    }
-    const names: Record<string, string> = {};
-    for (const row of (data ?? []) as { workspace_key: string; display_name: string }[]) {
-      names[row.workspace_key] = row.display_name;
-    }
-    set({ names });
+    if (userId && userId === namesLoadedFor && Date.now() - namesLoadedAt < NAMES_FRESH_MS) return;
+    namesLoading = loadNamesOnce(set).finally(() => {
+      namesLoading = null;
+    });
+    return namesLoading;
   },
 
   ensureKeys: async () => {

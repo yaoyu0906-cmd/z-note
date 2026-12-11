@@ -10,7 +10,7 @@ type CanvasMode = "edit" | "view";
 
 interface CanvasTopBarProps {
   note: Note;
-  onRename: (updates: { title?: string; path?: string }) => void;
+  onRename: (updates: { title?: string; path?: string }) => Promise<string | null | void> | void;
   mode: CanvasMode;
   onModeChange: (mode: CanvasMode) => void;
   zoom: number;

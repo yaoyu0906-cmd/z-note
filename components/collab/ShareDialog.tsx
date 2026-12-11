@@ -217,7 +217,9 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
   const selfShare = people.find((p) => p.user_id === selfId && !p.inherited && p.permission !== "owner");
 
   return (
-    <Dialog open={open} onClose={onClose}>
+    // Anchored at the top: its height changes as people are added or the
+    // link is turned on/off, and a centered dialog jumped each time.
+    <Dialog open={open} onClose={onClose} placement="top">
       <div className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">

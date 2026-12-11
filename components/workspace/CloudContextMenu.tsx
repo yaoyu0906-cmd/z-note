@@ -9,6 +9,7 @@ import { findLocalLink, withSameExtension } from "@/lib/cloudLocal";
 import { assertLocalNameFree, askRenameConflict, LocalNameTakenError } from "@/lib/renameConflict";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useRenameNote } from "@/lib/useRenameNote";
+import { fileNameProblem } from "@/lib/fileName";
 import { isFileSystemAccessSupported } from "@/lib/cloudNote";
 import { pickSaveLocation, writeFile } from "@/lib/fs/fileSystemAccess";
 
@@ -56,6 +57,11 @@ export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, posi
     const trimmed = renameValue.trim();
     setRenaming(false);
     if (!trimmed || trimmed === name) return;
+    const problem = fileNameProblem(trimmed);
+    if (problem) {
+      setError(problem);
+      return;
+    }
     const userId = useAuthStore.getState().user?.id;
     if (!userId) return;
     setBusy(true);

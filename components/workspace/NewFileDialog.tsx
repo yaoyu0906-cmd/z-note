@@ -8,6 +8,7 @@ import { useUIStore } from "@/lib/store/useUIStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import type { NoteType } from "@/lib/types/note";
+import { fileNameProblem } from "@/lib/fileName";
 
 const FILE_TYPES: { type: NoteType; label: string; hint: string; icon: typeof FileText }[] = [
   { type: "md", label: "Markdown", hint: ".md", icon: FileText },
@@ -49,11 +50,18 @@ export function NewFileDialog() {
     setType("md");
   }
 
+  // Same rule as the Cloud dialog: Create stays off until the name is
+  // usable, and says why when it isn't (an empty name used to do nothing,
+  // and a name of only spaces quietly became "Untitled").
+  const problem = title.trim() ? fileNameProblem(title) : null;
+  const canCreate = !!title.trim() && !problem && !creating;
+
   async function handleCreate() {
+    if (!canCreate) return;
     setCreating(true);
     try {
       // Root of that workspace unless opened from a specific Explorer folder.
-      const note = await createNote(title.trim() || "Untitled", type, resolvedWorkspaceId ?? undefined, folderPath);
+      const note = await createNote(title.trim(), type, resolvedWorkspaceId ?? undefined, folderPath);
       openTab(note);
       router.push(`${note.type === "canvas" ? "/canvas" : "/note"}/${encodeURIComponent(note.id)}`);
       close();
@@ -98,6 +106,7 @@ export function NewFileDialog() {
           onKeyDown={(e) => e.key === "Enter" && handleCreate()}
           placeholder="Title"
         />
+        {problem && <p className="text-xs text-red-600 dark:text-red-400">{problem}</p>}
         <div className="grid grid-cols-2 gap-2">
           {FILE_TYPES.map(({ type: t, label, hint, icon: Icon }) => (
             <button
@@ -119,7 +128,7 @@ export function NewFileDialog() {
           <Button variant="ghost" size="sm" onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" onClick={handleCreate} disabled={creating}>
+          <Button variant="primary" size="sm" onClick={handleCreate} disabled={!canCreate}>
             Create
           </Button>
         </div>

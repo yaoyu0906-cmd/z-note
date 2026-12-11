@@ -3,25 +3,106 @@
 import { useCallback } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useAuthStore } from "@/lib/store/useAuthStore";
+import { useDraftStore } from "@/lib/store/useDraftStore";
+import { useTabsStore } from "@/lib/store/useTabsStore";
+import { buildCloudNoteId, parseCloudNoteId } from "@/lib/cloudNote";
+import { CloudNameTakenError, moveCloudEntry } from "@/lib/sync";
+import { isCollabNoteId } from "@/lib/collab/ids";
+import { fileNameProblem } from "@/lib/fileName";
+import { notifyCloudListChanged } from "@/lib/cloudListEvents";
+
+function dirname(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i === -1 ? "" : path.slice(0, i);
+}
+
+/** Moves the open-note bookkeeping (unsaved text, tab) to a note's new id. */
+function carryOver(oldId: string, newId: string, title: string) {
+  useDraftStore.setState((d) => {
+    const drafts = { ...d.drafts };
+    const savedContent = { ...d.savedContent };
+    if (oldId in drafts) {
+      drafts[newId] = drafts[oldId];
+      delete drafts[oldId];
+    }
+    if (oldId in savedContent) {
+      savedContent[newId] = savedContent[oldId];
+      delete savedContent[oldId];
+    }
+    return { drafts, savedContent };
+  });
+  const wasDirty = useTabsStore.getState().tabs.find((t) => t.id === oldId)?.isDirty ?? false;
+  useTabsStore.getState().renameTabId(oldId, newId, title);
+  useTabsStore.getState().setDirty(newId, wasDirty);
+}
 
 /** renameNote for the editors' filename header: when renaming the file
  *  gives the note a new id, the page showing it moves to the new address
- *  so it keeps showing the same note. */
+ *  so it keeps showing the same note. Works for local files and for
+ *  cloud-only files. Resolves to a message for the person when the rename
+ *  couldn't be done, or null when it was (or nothing needed doing). */
 export function useRenameNote() {
   const router = useRouter();
   const pathname = usePathname();
   const renameNote = useWorkspaceStore((s) => s.renameNote);
 
   return useCallback(
-    async (noteId: string, updates: { title?: string; path?: string }) => {
-      const newId = await renameNote(noteId, updates);
-      if (newId === noteId) return;
-      for (const base of ["/note", "/canvas"]) {
-        if (pathname === `${base}/${encodeURIComponent(noteId)}`) {
-          router.replace(`${base}/${encodeURIComponent(newId)}`);
-          return;
+    async (noteId: string, updates: { title?: string; path?: string }): Promise<string | null> => {
+      const follow = (newId: string) => {
+        for (const base of ["/note", "/canvas"]) {
+          if (pathname === `${base}/${encodeURIComponent(noteId)}`) {
+            router.replace(`${base}/${encodeURIComponent(newId)}`);
+            return;
+          }
+        }
+      };
+
+      if (updates.path) {
+        for (const part of updates.path.split("/")) {
+          const problem = fileNameProblem(part);
+          if (problem) return problem.startsWith("A name can't contain “/”") ? "Enter a name." : problem;
         }
       }
+
+      if (isCollabNoteId(noteId)) return "Only the owner can rename a shared note.";
+
+      const cloud = parseCloudNoteId(noteId);
+      if (cloud) {
+        const newPath = updates.path ?? cloud.path;
+        if (newPath === cloud.path) return null;
+        if (dirname(newPath) !== dirname(cloud.path)) {
+          return "A cloud file can only be renamed here, not moved to another folder.";
+        }
+        const userId = useAuthStore.getState().user?.id;
+        if (!userId) return "Sign in to rename cloud files.";
+        try {
+          await moveCloudEntry(userId, cloud.workspaceName, cloud.path, newPath, false);
+        } catch (err) {
+          if (err instanceof CloudNameTakenError) return err.message;
+          console.error("Cloud rename failed.", err);
+          return "Couldn't rename it. Try again.";
+        }
+        const newId = buildCloudNoteId(cloud.workspaceName, newPath);
+        const title = (newPath.split("/").pop() ?? newPath).replace(/\.[^./]+$/, "");
+        carryOver(noteId, newId, title);
+        notifyCloudListChanged();
+        follow(newId);
+        return null;
+      }
+
+      const before = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+      const newId = await renameNote(noteId, updates);
+      if (newId !== noteId) {
+        follow(newId);
+        return null;
+      }
+      // Same id although a new path was asked for: the file couldn't be
+      // renamed on disk (renameNote logs why and keeps the old name).
+      if (updates.path && before && before.path !== updates.path && before.hasLocalHandle) {
+        return "Couldn't rename the file. Check that the folder is still available and try again.";
+      }
+      return null;
     },
     [renameNote, pathname, router]
   );

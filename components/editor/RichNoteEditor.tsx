@@ -47,10 +47,10 @@ import type { Provider } from "@/lib/ai/providers";
 import type { ThinkingLevel } from "@/lib/types/ai";
 import type { Note } from "@/lib/types/note";
 
-const STARTER_CONTENT = `
-  <h1>Untitled</h1>
-  <p>Start writing, or insert a block from the toolbar above.</p>
-`;
+// A new rich note starts truly empty; the hint is a placeholder (see
+// sharedExtensions), not text. Real starter text used to end up in the
+// middle of what people typed, and made a fresh note look unsaved.
+const STARTER_CONTENT = "";
 
 // Shared so the editable pane and the read-only preview pane render
 // identically — headings, links, and colors should look the same in
@@ -71,7 +71,7 @@ export function sharedExtensions() {
     StarterKit.configure({ blockquote: false, codeBlock: false }),
     Placeholder.configure({
       placeholder: ({ node }: { node: { type: { name: string } } }) =>
-        node.type.name === "speaker" ? "Attribution (optional)…" : "Write something…",
+        node.type.name === "speaker" ? "Attribution (optional)…" : "Start writing, or insert a block from the toolbar above.",
     }),
     ImageExtension.configure({ HTMLAttributes: { class: "rounded-md" } }),
     TextStyle,
@@ -143,7 +143,10 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     content: useDraftStore.getState().getDraft(note.id) ?? (initialContent || STARTER_CONTENT),
     editorProps: { attributes: { class: PROSE_CLASSES } },
     immediatelyRender: false,
-    onUpdate: ({ editor: updated }) => {
+    onUpdate: ({ editor: updated, transaction }) => {
+      // Only real document edits count as a draft (e.g. not a change of
+      // the editable flag, which Tiptap also reports as an update).
+      if (!transaction.docChanged) return;
       // Keep the read-only split preview in sync without re-triggering
       // its own (nonexistent) update handler. Only worth doing while the
       // split preview is actually showing — re-parsing the whole
@@ -189,14 +192,26 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     if (!editor) return;
     if (useDraftStore.getState().hasDraft(note.id)) {
       lastSavedRef.current = useDraftStore.getState().savedContent[note.id] ?? null;
+      setContentReady(true);
       return;
     }
     if (handle) {
+      // This effect can run more than once for one opening (the editor
+      // can be recreated, and React re-runs effects in development). A
+      // superseded read must not touch anything: it used to record a
+      // draft that the next read then mistook for the person's typing,
+      // so the template stayed on screen while the file became the
+      // "saved" version — and autosave wrote the template over the file.
+      let cancelled = false;
+      const before = editor.getHTML();
+      setContentReady(false);
       readFile(handle).then((html) => {
-        // The read is asynchronous — if the person has already started
-        // typing, their text stays exactly as it is; the disk content only
-        // becomes the baseline their edits are measured against.
-        if (useDraftStore.getState().hasDraft(note.id)) {
+        if (cancelled || editor.isDestroyed) return;
+        // The editor is read-only until this read finishes, so it can only
+        // differ from `before` if text really was typed (e.g. a cached
+        // draft restored) — then that text stays and the disk content just
+        // becomes the baseline it's measured against.
+        if (editor.getHTML() !== before) {
           lastSavedRef.current = html || STARTER_CONTENT;
           useDraftStore.getState().markSnapshotSaved(note.id, html || STARTER_CONTENT);
           setContentReady(true);
@@ -215,6 +230,9 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
         useDraftStore.getState().markSaved(note.id, baseline);
         setContentReady(true);
       });
+      return () => {
+        cancelled = true;
+      };
     } else {
       const baseline = editor.getHTML();
       lastSavedRef.current = baseline;
@@ -384,8 +402,14 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   }, [editor, handle, note.id, note.workspaceId, note.path, note.type, registerSave, setNoteContent]);
 
   useEffect(() => {
-    editor?.setEditable(mode !== "view" && !readOnly);
-  }, [mode, editor, readOnly]);
+    // Not editable until the file has loaded: typing into the placeholder
+    // content would be saved over the real file.
+    // `false`: don't emit an "update" — that would record the editor's
+    // still-empty content as a draft before the file has loaded, and the
+    // next pass of the load effect would then skip the read and autosave
+    // the empty document over the file.
+    editor?.setEditable(mode !== "view" && !readOnly && contentReady, false);
+  }, [mode, editor, readOnly, contentReady]);
 
   // Converts a quick action's plain-text result into minimal HTML so it
   // slots into the rich doc as real paragraphs instead of one run-on text

@@ -13,6 +13,7 @@ import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useCloudWorkspaceStore } from "@/lib/store/useCloudWorkspaceStore";
+import { fileNameProblem } from "@/lib/fileName";
 
 interface CloudFolderContextMenuProps {
   workspaceName: string;
@@ -82,6 +83,12 @@ export function CloudFolderContextMenu({
     const trimmed = renameValue.trim();
     setRenaming(false);
     if (!trimmed || trimmed === name) return;
+    // A group's display name can be anything; a folder's name can't hold "/".
+    const problem = isRoot ? null : fileNameProblem(trimmed);
+    if (problem) {
+      setError(problem);
+      return;
+    }
     const userId = useAuthStore.getState().user?.id;
     if (!userId) return;
     setBusy(true);

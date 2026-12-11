@@ -10,6 +10,7 @@ import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
 import { MoveDestinationList } from "@/components/workspace/MoveDestinationList";
 import { SyncDeleteDialog } from "@/components/workspace/SyncDeleteDialog";
+import { fileNameProblem } from "@/lib/fileName";
 
 interface FolderContextMenuProps {
   workspaceId: string;
@@ -49,6 +50,7 @@ export function FolderContextMenu({
   const [syncDeleteOpen, setSyncDeleteOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(name);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -90,8 +92,16 @@ export function FolderContextMenu({
    *  a synced folder's cloud copy is renamed in place, keeping its shares. */
   async function commitRename() {
     const trimmed = renameValue.trim();
+    if (!trimmed || trimmed === name) {
+      setRenaming(false);
+      return;
+    }
+    const problem = fileNameProblem(trimmed);
+    if (problem) {
+      setRenameError(problem);
+      return;
+    }
     setRenaming(false);
-    if (!trimmed || trimmed === name) return;
     setBusy(true);
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
     const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
@@ -190,11 +200,15 @@ export function FolderContextMenu({
 
       <div className="border-t border-line dark:border-lineDark pt-1 mt-1">
         {renaming ? (
-          <div className="flex items-center gap-1 px-2 py-1">
+          <div className="px-2 py-1">
+          <div className="flex items-center gap-1">
             <input
               autoFocus
               value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
+              onChange={(e) => {
+                setRenameValue(e.target.value);
+                setRenameError(null);
+              }}
               onFocus={(e) => e.currentTarget.select()}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void commitRename();
@@ -212,6 +226,8 @@ export function FolderContextMenu({
             <button onClick={() => setRenaming(false)} aria-label="Cancel" className="text-graphite dark:text-graphiteDark shrink-0">
               <XIcon size={14} />
             </button>
+          </div>
+          {renameError && <p className="pt-1 text-xs text-red-600 dark:text-red-400">{renameError}</p>}
           </div>
         ) : (
           <button

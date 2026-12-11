@@ -32,6 +32,19 @@ broadcast channels named `collab:<file id>`. If realtime is unavailable,
 shared notes still open and save; only live cursors and instant updates
 pause ("Live updates paused").
 
+### Add-ons (run after the two files above, in this order)
+
+Each one only adds to the database and is safe to re-run:
+
+- `supabase/share_links.sql`: view-only share links and cloud folder names.
+- `supabase/cloud_usage.sql`: works out cloud storage usage in the
+  database instead of downloading every file to add up the sizes.
+- `supabase/cloud_search.sql`: lets the search box (Ctrl+P) find words
+  inside your cloud files without downloading them.
+
+Without the last two the app still works: usage falls back to the slower
+check, and search just doesn't find words inside cloud-only files.
+
 ```bash
 npm run dev
 ```

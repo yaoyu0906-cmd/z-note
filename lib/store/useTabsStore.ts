@@ -6,6 +6,10 @@ interface TabsState {
   tabs: Tab[];
   activeTabByPane: Record<PaneId, string | null>;
   isSplit: boolean;
+  /** old note id -> new id, for every rename/move this session. A page
+   *  still showing an old address follows it to the new one instead of
+   *  showing a note that no longer exists (see lib/useMissingNote.ts). */
+  renamedIds: Record<string, string>;
 
   openTab: (note: Note, pane?: PaneId) => void;
   closeTab: (tabId: string) => void;
@@ -28,6 +32,7 @@ interface TabsState {
 export const useTabsStore = create<TabsState>((set, get) => ({
   tabs: [],
   activeTabByPane: { primary: null, secondary: null },
+  renamedIds: {},
   isSplit: false,
 
   openTab: (note, pane = "primary") => {
@@ -72,7 +77,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
 
   renameTabId: (oldId, newId, newTitle) =>
     set((state) => {
-      if (!state.tabs.some((t) => t.id === oldId)) return state;
+      const renamedIds = oldId === newId ? state.renamedIds : { ...state.renamedIds, [oldId]: newId };
+      if (!state.tabs.some((t) => t.id === oldId)) return { renamedIds };
       const tabs = state.tabs.map((t) =>
         t.id === oldId ? { ...t, id: newId, title: newTitle ?? t.title } : t
       );
@@ -80,7 +86,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       (Object.keys(activeTabByPane) as PaneId[]).forEach((pane) => {
         if (activeTabByPane[pane] === oldId) activeTabByPane[pane] = newId;
       });
-      return { tabs, activeTabByPane };
+      return { tabs, activeTabByPane, renamedIds };
     }),
 
   setActiveTab: (tabId, pane = "primary") =>

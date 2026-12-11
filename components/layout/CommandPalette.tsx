@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Dialog, Input } from "@/components/ui";
 import { useUIStore } from "@/lib/store/useUIStore";
@@ -9,6 +9,39 @@ import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
 import { SCRATCH_PAD_NOTE_ID } from "@/lib/scratchPad";
+import { extractPlainText, readNoteContent } from "@/lib/ai/workspaceSearch";
+import { useAuthStore } from "@/lib/store/useAuthStore";
+import { cloudGroupLabel, useCloudWorkspaceStore } from "@/lib/store/useCloudWorkspaceStore";
+import { fetchAllCloudEntries, type CloudEntry } from "@/lib/sync";
+import { findLocalLink } from "@/lib/cloudLocal";
+import { buildCloudNoteId } from "@/lib/cloudNote";
+import { createClient } from "@/lib/supabase/client";
+
+type TextHit = { id: string; type: string; title: string; snippet: string; cloud?: boolean };
+
+/** Words inside the person's own cloud files, searched in the database
+ *  (supabase/cloud_search.sql) — nothing is downloaded. The excerpts are
+ *  already plain text (no HTML/JSON). Files with a copy on this computer
+ *  are left out: the local search above already covers them. If the
+ *  add-on hasn't been run yet, this just finds nothing. */
+async function searchCloudText(q: string): Promise<TextHit[]> {
+  const { data, error } = await createClient().rpc("cloud_search", { q });
+  if (error || !Array.isArray(data)) return [];
+  const hits: TextHit[] = [];
+  for (const row of data as { workspace_name: string; path: string; file_type: string; excerpt: string }[]) {
+    if (findLocalLink(row.workspace_name, row.path)?.note) continue;
+    const name = row.path.split("/").pop() ?? row.path;
+    if (name.toLowerCase().includes(q)) continue; // already under "Cloud" (name match)
+    hits.push({
+      id: buildCloudNoteId(row.workspace_name, row.path),
+      type: row.file_type === "canvas" ? "canvas" : "note",
+      title: name.replace(/\.[^./]+$/, ""),
+      snippet: row.excerpt,
+      cloud: true,
+    });
+  }
+  return hits;
+}
 
 interface CommandCtx {
   router: ReturnType<typeof useRouter>;
@@ -49,6 +82,77 @@ export function CommandPalette() {
   const toggleSplit = useTabsStore((s) => s.toggleSplit);
   const router = useRouter();
   const [query, setQuery] = useState("");
+  const userId = useAuthStore((s) => s.user?.id);
+  // Notes whose TEXT contains the query (title matches are listed above
+  // them already). Plain case-insensitive substring, so any language
+  // works. Runs after a short pause in typing, only while open.
+  const [textHits, setTextHits] = useState<TextHit[]>([]);
+  useEffect(() => {
+    const q = query.trim().toLowerCase();
+    if (!open || q.length < 2) {
+      setTextHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const cloudSearch = userId ? searchCloudText(q).catch(() => []) : Promise.resolve([] as TextHit[]);
+      const hits: TextHit[] = [];
+      for (const note of notes) {
+        if (cancelled || hits.length >= 8) break;
+        if (note.title.toLowerCase().includes(q)) continue;
+        const text = extractPlainText(await readNoteContent(note), note.type);
+        const at = text.toLowerCase().indexOf(q);
+        if (at === -1) continue;
+        const start = Math.max(0, at - 30);
+        const snippet = (start > 0 ? "…" : "") + text.slice(start, at + q.length + 50).trim();
+        hits.push({ id: note.id, type: note.type, title: note.title, snippet });
+      }
+      const cloudHits = await cloudSearch;
+      if (!cancelled) setTextHits([...hits, ...cloudHits]);
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, notes, open, userId]);
+
+  // Cloud files without a copy on this computer aren't in `notes`, so
+  // their names are fetched (names only, no content) each time the
+  // palette opens. Files that do have a local copy are already listed.
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const cloudNames = useCloudWorkspaceStore((s) => s.names);
+  const [cloudEntries, setCloudEntries] = useState<(CloudEntry & { workspaceName: string })[]>([]);
+  useEffect(() => {
+    if (!open || !userId) return;
+    let cancelled = false;
+    fetchAllCloudEntries(userId)
+      .then((rows) => {
+        if (!cancelled) setCloudEntries(rows);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, userId]);
+  const filteredCloud = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const out: { id: string; type: string; title: string; group: string }[] = [];
+    for (const e of cloudEntries) {
+      if (e.isFolder) continue;
+      const name = e.path.split("/").pop() ?? e.path;
+      if (!name.toLowerCase().includes(q)) continue;
+      if (findLocalLink(e.workspaceName, e.path)?.note) continue;
+      out.push({
+        id: buildCloudNoteId(e.workspaceName, e.path),
+        type: e.fileType === "canvas" || name.endsWith(".canvas") ? "canvas" : "note",
+        title: name.replace(/\.[^./]+$/, ""),
+        group: cloudGroupLabel(cloudNames, workspaces, e.workspaceName),
+      });
+      if (out.length >= 6) break;
+    }
+    return out;
+  }, [cloudEntries, query, cloudNames, workspaces]);
 
   const filteredQuickNotes = useMemo(
     () =>
@@ -149,7 +253,40 @@ export function CommandPalette() {
             ))}
           </div>
         )}
-        {filteredCommands.length === 0 && filteredNotes.length === 0 && filteredQuickNotes.length === 0 && (
+        {filteredCloud.length > 0 && (
+          <div className="px-2 py-1">
+            <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Cloud</p>
+            {filteredCloud.map((hit) => (
+              <button
+                key={hit.id}
+                onClick={() => openNote(hit.id, hit.type)}
+                className="w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
+              >
+                <span className="block">{hit.title}</span>
+                <span className="block truncate text-xs text-graphite dark:text-graphiteDark">{hit.group}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {textHits.length > 0 && (
+          <div className="px-2 py-1">
+            <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">In note text</p>
+            {textHits.map((hit) => (
+              <button
+                key={hit.id}
+                onClick={() => openNote(hit.id, hit.type)}
+                className="w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
+              >
+                <span className="block">
+                  {hit.title}
+                  {hit.cloud && <span className="ml-2 text-[11px] text-graphite dark:text-graphiteDark">Cloud</span>}
+                </span>
+                <span className="block truncate text-xs text-graphite dark:text-graphiteDark">{hit.snippet}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {filteredCommands.length === 0 && filteredNotes.length === 0 && filteredQuickNotes.length === 0 && filteredCloud.length === 0 && textHits.length === 0 && (
           <p className="px-3 py-4 text-sm text-graphite dark:text-graphiteDark">No matches.</p>
         )}
       </div>
