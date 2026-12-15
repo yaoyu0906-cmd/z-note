@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useEditor, EditorContent, getMarkRange } from "@tiptap/react";
+import { useEditor, EditorContent, getMarkRange, createDocument } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import ImageExtension from "@tiptap/extension-image";
@@ -31,6 +31,7 @@ import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
 import { useCloudRealtime } from "@/lib/useCloudRealtime";
 import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
 import { useDraftStore } from "@/lib/store/useDraftStore";
+import { useDraftFromOtherPane } from "@/lib/useDraftFromOtherPane";
 import { readFile, writeFile } from "@/lib/fs/fileSystemAccess";
 import { SelectionToolbar } from "@/components/ai/SelectionToolbar";
 import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
@@ -46,6 +47,12 @@ import type { CollabSession } from "@/lib/collab/session";
 import type { Provider } from "@/lib/ai/providers";
 import type { ThinkingLevel } from "@/lib/types/ai";
 import type { Note } from "@/lib/types/note";
+import { NoteLinks, refreshNoteLinks } from "@/lib/editor/extensions/noteLinks";
+import { linkKey, linkNamesIn, typingLinkQuery } from "@/lib/noteLinks";
+import { BacklinksFooter, LinkMessage, useLinkSuggest, useMissingLinks, useOpenNoteLink } from "@/components/editor/NoteLinks";
+import { ExportPdfButton } from "@/components/editor/ExportPdfButton";
+import { printToPdf, snapshotHtml, visibleBackground } from "@/lib/exportPdf";
+import { OutlineButton, OutlinePanel, useOutlineOpen, type OutlineHeading } from "@/components/editor/OutlinePanel";
 
 // A new rich note starts truly empty; the hint is a placeholder (see
 // sharedExtensions), not text. Real starter text used to end up in the
@@ -128,20 +135,56 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   modeRef.current = mode;
   const viewEditorRef = useRef<ReturnType<typeof useEditor>>(null);
   const sessionRef = useRef<CollabSession | null>(null);
+  /** What this pane last wrote to the shared draft (so it can tell its
+   *  own writes from the other split pane's). */
+  const ownDraftRef = useRef<string | null>(null);
   // True once this editor holds its real starting content (a cached draft,
   // the file read from disk, or the loaded cloud/shared copy).
   const [contentReady, setContentReady] = useState(() => useDraftStore.getState().hasDraft(note.id) || !handle);
 
+  // ---- Links between notes ([[Name]]) and the outline ---------------------
+  const { openLink, linkMessage, clearLinkMessage } = useOpenNoteLink(note);
+  const openLinkRef = useRef(openLink);
+  openLinkRef.current = openLink;
+  // Links to notes that can't be found are drawn as broken. The names
+  // come from the text (read on every change, below).
+  const [linkNamesKey, setLinkNamesKey] = useState("[]");
+  const linkNames = useMemo(() => JSON.parse(linkNamesKey) as string[], [linkNamesKey]);
+  const missingLinks = useMissingLinks(note, linkNames);
+  const missingLinksRef = useRef(missingLinks);
+  missingLinksRef.current = missingLinks;
+  const { updateLinkSuggest, closeLinkSuggest, handleLinkKey, linkPopup } = useLinkSuggest(note, (target) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const { $from, from } = ed.state.selection;
+    const query = typingLinkQuery($from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc"));
+    if (query === null) return;
+    const start = from - query.length - 2;
+    const closing = ed.state.doc.textBetween(from, Math.min(from + 2, $from.end()), undefined, "\ufffc") === "]]";
+    ed.chain()
+      .focus()
+      .insertContentAt({ from: start, to: closing ? from + 2 : from }, { type: "text", text: `[[${target.title}]]` })
+      .run();
+  });
+  const handleLinkKeyRef = useRef(handleLinkKey);
+  handleLinkKeyRef.current = handleLinkKey;
+  const [outlineOpen, setOutlineOpen] = useOutlineOpen();
+  const [headings, setHeadings] = useState<OutlineHeading[]>([]);
+
   const editor = useEditor({
     // RemoteCursors only on the editable pane — the split preview shows
     // the document, not who is where in it.
-    extensions: [...sharedExtensions(), RemoteCursors],
+    extensions: [...sharedExtensions(), RemoteCursors, NoteLinks.configure({ onOpen: () => (name) => void openLinkRef.current(name), isMissing: () => (name) => missingLinksRef.current.has(linkKey(name)) })],
     // Resume an in-progress draft if this note was already open earlier
     // in this session, rather than always starting from the last-saved
     // content — this is what keeps unsaved edits alive across tab
     // switches. Only read once: Tiptap only honors `content` at creation.
     content: useDraftStore.getState().getDraft(note.id) ?? (initialContent || STARTER_CONTENT),
-    editorProps: { attributes: { class: PROSE_CLASSES } },
+    editorProps: {
+      attributes: { class: PROSE_CLASSES },
+      // The "[[" note list owns arrow keys / Enter / Escape while it's open.
+      handleKeyDown: (_view, event) => handleLinkKeyRef.current(event),
+    },
     immediatelyRender: false,
     onUpdate: ({ editor: updated, transaction }) => {
       // Only real document edits count as a draft (e.g. not a change of
@@ -154,17 +197,55 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
       // typing quickly in a long note laggy. (Switching into split mode
       // re-syncs it; see the effect below.)
       if (modeRef.current === "split") viewEditorRef.current?.commands.setContent(updated.getJSON(), false);
-      useDraftStore.getState().setDraft(note.id, updated.getHTML());
+      const html = updated.getHTML();
+      ownDraftRef.current = html;
+      useDraftStore.getState().setDraft(note.id, html);
       sessionRef.current?.noteLocalChange();
     },
   });
   const editorRef = useRef(editor);
   editorRef.current = editor;
 
+  // The same note open in the other split pane: take its edits in. Only
+  // the part that differs is replaced, so this pane's cursor and its own
+  // undo history (for everything else) survive. Not an undo step here
+  // (undo belongs to the pane that made the change), and not written
+  // back to the draft, so the panes don't echo. A shared note with a
+  // live session is already kept in step by it.
+  useDraftFromOtherPane(note.id, (draft) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || sessionRef.current) return;
+    if (draft === ownDraftRef.current || draft === ed.getHTML()) return;
+    let next;
+    try {
+      next = createDocument(draft, ed.schema);
+    } catch {
+      return;
+    }
+    const current = ed.state.doc;
+    const start = current.content.findDiffStart(next.content);
+    if (start === null) return;
+    const end = current.content.findDiffEnd(next.content);
+    if (!end) return;
+    let { a: endA, b: endB } = end;
+    // When the change repeats text next to it, the two ends can cross.
+    const overlap = start - Math.min(endA, endB);
+    if (overlap > 0) {
+      endA += overlap;
+      endB += overlap;
+    }
+    const tr = ed.state.tr.replace(start, endA, next.slice(start, endB));
+    tr.setMeta("addToHistory", false);
+    tr.setMeta("preventUpdate", true);
+    ed.view.dispatch(tr);
+    ownDraftRef.current = ed.getHTML();
+    if (modeRef.current === "split") viewEditorRef.current?.commands.setContent(ed.getJSON(), false);
+  });
+
   // Read-only mirror used only when mode === "split". Always instantiated
   // (hooks can't be conditional) but only mounted in the DOM when needed.
   const viewEditor = useEditor({
-    extensions: sharedExtensions(),
+    extensions: [...sharedExtensions(), NoteLinks.configure({ onOpen: () => (name) => void openLinkRef.current(name), isMissing: () => (name) => missingLinksRef.current.has(linkKey(name)) })],
     content: useDraftStore.getState().getDraft(note.id) ?? (initialContent || STARTER_CONTENT),
     editable: false,
     editorProps: { attributes: { class: PROSE_CLASSES } },
@@ -357,7 +438,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   // write was in flight the note stays marked unsaved until the newer
   // content has been saved too (useActiveEditorStore runs the follow-up).
   useEffect(() => {
-    registerSave(note.id, async () => {
+    const unregister = registerSave(note.id, async () => {
       if (!editor) return;
       const html = editor.getHTML();
       const live = sessionRef.current;
@@ -398,7 +479,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
       useDraftStore.getState().markSnapshotSaved(note.id, html);
       if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, html);
     });
-    return () => registerSave(note.id, null);
+    return unregister;
   }, [editor, handle, note.id, note.workspaceId, note.path, note.type, registerSave, setNoteContent]);
 
   useEffect(() => {
@@ -473,6 +554,57 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
       editor.off("selectionUpdate", updateSelection);
     };
   }, [editor]);
+
+  // Redraw the links when which ones are broken changes.
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) refreshNoteLinks(editor.view);
+  }, [editor, missingLinks]);
+
+  // Typing "[[" opens the note list; the outline follows the headings.
+  useEffect(() => {
+    if (!editor) return;
+    const watchLink = () => {
+      const { $from, empty, from } = editor.state.selection;
+      if (!empty || !editor.isEditable) return closeLinkSuggest();
+      const query = typingLinkQuery($from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc"));
+      if (query === null) return closeLinkSuggest();
+      const c = editor.view.coordsAtPos(from);
+      updateLinkSuggest(query, new DOMRect(c.left, c.top, 1, c.bottom - c.top));
+    };
+    const readHeadings = () => {
+      const found: OutlineHeading[] = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === "heading") found.push({ level: Number(node.attrs.level) || 1, text: node.textContent, at: pos });
+        return node.type.name !== "heading";
+      });
+      setHeadings(found.filter((h) => h.text.trim()));
+      const names = linkNamesIn(editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n", "\n")).sort();
+      setLinkNamesKey(JSON.stringify(names));
+    };
+    // Any change to the text, including the note being loaded (which
+    // doesn't count as an "update"), can change the headings.
+    const onTransaction = ({ transaction }: { transaction: { docChanged: boolean } }) => {
+      if (transaction.docChanged) readHeadings();
+    };
+    readHeadings();
+    editor.on("selectionUpdate", watchLink);
+    editor.on("update", watchLink);
+    editor.on("transaction", onTransaction);
+    editor.on("blur", closeLinkSuggest);
+    return () => {
+      editor.off("selectionUpdate", watchLink);
+      editor.off("update", watchLink);
+      editor.off("transaction", onTransaction);
+      editor.off("blur", closeLinkSuggest);
+    };
+  }, [editor, updateLinkSuggest, closeLinkSuggest]);
+
+  function jumpToHeading(h: OutlineHeading) {
+    if (!editor) return;
+    const dom = editor.view.nodeDOM(h.at) as HTMLElement | null;
+    dom?.scrollIntoView({ block: "start", behavior: "smooth" });
+    if (editor.isEditable) editor.commands.setTextSelection(h.at + 1);
+  }
 
   // ---- Link dialog wiring ----
   function getLinkContext() {
@@ -552,12 +684,26 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
               <Columns2 size={15} />
             </IconButton>
           )}
+          <OutlineButton open={outlineOpen} onToggle={() => setOutlineOpen(!outlineOpen)} />
+          <ExportPdfButton
+            run={() => {
+              if (!editor) return;
+              const dom = editor.view.dom;
+              return printToPdf({
+                title: note.title,
+                bodyHtml: `<div class="max-w-2xl mx-auto space-y-4">${snapshotHtml(dom)}</div>`,
+                background: visibleBackground(dom),
+                page: "document",
+              });
+            }}
+          />
           <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
           <PresenceBar session={session} />
           <ShareButton target={{ kind: "note", note }} />
         </div>
       </div>
       <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
+      <LinkMessage message={linkMessage} onClose={clearLinkMessage} />
 
       {mode !== "view" && !readOnly && (
         <RichNoteToolbar
@@ -584,7 +730,10 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
             </div>
           </div>
         )}
+        {outlineOpen && <OutlinePanel headings={headings} onJump={(h) => jumpToHeading(h)} onClose={() => setOutlineOpen(false)} />}
       </div>
+      {linkPopup}
+      <BacklinksFooter note={note} />
 
       {mode !== "view" && (
         <SelectionToolbar

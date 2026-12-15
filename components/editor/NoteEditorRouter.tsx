@@ -30,14 +30,18 @@ export function NoteEditorRouter({ note }: NoteEditorRouterProps) {
     thinkingLevel: thinkingLevels[activeProvider],
   };
 
+  // key: one editor per note. Each editor reads its note's content once
+  // when it's created, so going from one note straight to another of the
+  // same type must make a new editor, or typing would land in the note
+  // that was open before (and be saved into its file).
   switch (note.type) {
     case "canvas":
-      return <CanvasEditor note={note} handle={handle} initialContent={initialContent} {...aiProps} />;
+      return <CanvasEditor key={note.id} note={note} handle={handle} initialContent={initialContent} {...aiProps} />;
     case "note":
-      return <RichNoteEditor note={note} handle={handle} initialContent={initialContent} {...aiProps} />;
+      return <RichNoteEditor key={note.id} note={note} handle={handle} initialContent={initialContent} {...aiProps} />;
     case "md":
     case "txt":
     default:
-      return <MarkdownEditor note={note} handle={handle} initialContent={initialContent} {...aiProps} />;
+      return <MarkdownEditor key={note.id} note={note} handle={handle} initialContent={initialContent} {...aiProps} />;
   }
 }

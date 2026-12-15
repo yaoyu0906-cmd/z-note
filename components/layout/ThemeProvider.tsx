@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { THEME_STORAGE_KEY } from "@/lib/themeStorage";
+import type { ThemeMode } from "@/lib/types/theme";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useCollabStore } from "@/lib/store/useCollabStore";
@@ -19,7 +21,28 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const loadSettingsFromCloud = useSettingsSyncStore((s) => s.loadFromCloud);
   const workspaceIds = useWorkspaceStore((s) => s.workspaces.map((w) => w.id).join(","));
 
+  // First run: take the theme this browser remembers (the page already
+  // shows it, see app/layout.tsx) instead of flipping back to the default.
+  const restored = useRef(false);
   useEffect(() => {
+    if (!restored.current) {
+      restored.current = true;
+      let saved: string | null = null;
+      try {
+        saved = localStorage.getItem(THEME_STORAGE_KEY);
+      } catch {
+        // Storage blocked: just use the default.
+      }
+      if ((saved === "light" || saved === "dark" || saved === "custom") && saved !== themeMode) {
+        useSettingsStore.getState().setThemeMode(saved as ThemeMode);
+        return;
+      }
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, themeMode);
+    } catch {
+      // Storage blocked: the theme still applies, it's just not remembered.
+    }
     const root = document.documentElement;
     if (themeMode === "dark") root.classList.add("dark");
     else root.classList.remove("dark");

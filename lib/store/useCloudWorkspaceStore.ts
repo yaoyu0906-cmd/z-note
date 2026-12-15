@@ -54,6 +54,10 @@ interface CloudWorkspaceState {
   answerPrompt: (link: boolean) => Promise<void>;
   /** Renames a cloud group (display name only). */
   renameGroup: (cloudKey: string, displayName: string) => Promise<void>;
+  /** The names the Cloud section shows right now, with "(2)" added to
+   *  same-named groups, so other lists (Move to, Trash) match it. */
+  shownLabels: Record<string, string>;
+  setShownLabels: (labels: Record<string, string>) => void;
 }
 
 /** The label for a cloud group: its stored name, else the open local
@@ -125,6 +129,13 @@ let ensureAgain = false;
 
 export const useCloudWorkspaceStore = create<CloudWorkspaceState>((set, get) => ({
   names: {},
+  shownLabels: {},
+  setShownLabels: (labels) => {
+    const prev = get().shownLabels;
+    const same =
+      Object.keys(prev).length === Object.keys(labels).length && Object.entries(labels).every(([k, v]) => prev[k] === v);
+    if (!same) set({ shownLabels: labels });
+  },
   prompts: [],
 
   loadNames: async () => {

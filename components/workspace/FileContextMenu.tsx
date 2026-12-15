@@ -1,5 +1,6 @@
 "use client";
 
+import { useFitOnScreen } from "@/lib/useFitOnScreen";
 import { useEffect, useRef, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { Check, Plus, Pencil, FolderInput, Trash2, Star, Cloud, CloudOff, UserPlus } from "lucide-react";
@@ -15,6 +16,7 @@ import { CATPPUCCIN_MOCHA_COLORS } from "@/lib/editor/catppuccinMocha";
 import type { Note } from "@/lib/types/note";
 import { useRenameNote } from "@/lib/useRenameNote";
 import { fileNameProblem } from "@/lib/fileName";
+import { isRouteFor } from "@/lib/noteRoute";
 
 interface FileContextMenuProps {
   note: Note;
@@ -55,6 +57,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
   const [renameError, setRenameError] = useState<string | null>(null);
   const renameFile = useRenameNote();
   const menuRef = useRef<HTMLDivElement>(null);
+  const fitStyle = useFitOnScreen(menuRef, position);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -93,7 +96,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
    *  a taken name becomes "name (2)", as everywhere else. */
   async function commitFileRename() {
     const typed = fileNameValue.trim();
-    if (!typed || typed === fileBaseName) {
+    if (typed === fileBaseName) {
       setRenamingFile(false);
       return;
     }
@@ -119,7 +122,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
   }
 
   async function handleMove(workspaceId: string, folderPath: string) {
-    const wasActiveRoute = pathname === `${routeBase}/${encodeURIComponent(note.id)}`;
+    const wasActiveRoute = isRouteFor(pathname, routeBase, note.id);
     const wasSynced = note.workspaceId ? synced : false;
     const oldWorkspaceId = note.workspaceId;
     const oldPath = note.path;
@@ -150,7 +153,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
       setConfirmingDelete(true);
       return;
     }
-    const wasActiveRoute = pathname === `${routeBase}/${encodeURIComponent(note.id)}`;
+    const wasActiveRoute = isRouteFor(pathname, routeBase, note.id);
     await deleteNote(note.id);
     if (wasActiveRoute) leaveDeletedNote();
     onClose();
@@ -158,7 +161,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
 
   async function handleSyncDelete(target: "local" | "cloud" | "both") {
     setSyncDeleteOpen(false);
-    const wasActiveRoute = pathname === `${routeBase}/${encodeURIComponent(note.id)}`;
+    const wasActiveRoute = isRouteFor(pathname, routeBase, note.id);
     if (target === "cloud" || target === "both") {
       if (note.workspaceId) await useSyncStore.getState().unsync(note.workspaceId, note.path, false, { deleteCloud: true });
     }
@@ -190,7 +193,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
   return (
     <div
       ref={menuRef}
-      style={{ top: position.y, left: position.x }}
+      style={fitStyle}
       className="fixed z-50 w-56 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5"
     >
       <button
@@ -373,6 +376,11 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
             <Trash2 size={14} className="shrink-0" />
             {confirmingDelete ? "Click again to delete" : "Delete"}
           </button>
+          {confirmingDelete && (
+            <p className="px-3 pb-1.5 text-xs text-graphite dark:text-graphiteDark">
+              You can restore it from the Trash for 30 days.
+            </p>
+          )}
         </div>
       )}
 

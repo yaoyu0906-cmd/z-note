@@ -2,7 +2,7 @@
 
 import { useCloudListEvents } from "@/lib/cloudListEvents";
 import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ChevronRight,
   ChevronDown,
@@ -23,8 +23,9 @@ import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useCloudWorkspaceStore, cloudGroupLabel, newCloudKey } from "@/lib/store/useCloudWorkspaceStore";
-import { fetchAllCloudEntries, fetchCloudFile, moveCloudEntry, createCloudFile, createCloudFolder, CloudNameTakenError, type CloudEntry } from "@/lib/sync";
+import { fetchAllCloudEntries, fetchCloudFile, moveCloudEntry, createCloudFile, createCloudFolder, freeCloudPath, CloudNameTakenError, type CloudEntry } from "@/lib/sync";
 import { findLocalLink } from "@/lib/cloudLocal";
+import { followCloudMove } from "@/lib/cloudMoveTabs";
 import { fileNameProblem, withTypeExtension } from "@/lib/fileName";
 import { buildCloudNoteId, isFileSystemAccessSupported } from "@/lib/cloudNote";
 import { pickSaveLocation, writeFile } from "@/lib/fs/fileSystemAccess";
@@ -268,6 +269,8 @@ function CloudFolderRow({
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [dropError, setDropError] = useState<string | null>(null);
+  const router = useRouter();
+  const pathname = usePathname();
   const isCreatingHere = creatingFolder?.workspaceName === workspaceName && creatingFolder?.parentPath === node.path;
 
   async function handleDrop(e: React.DragEvent) {
@@ -287,16 +290,23 @@ function CloudFolderRow({
     setDropError(null);
     // Moving only the cloud copy of something that syncs with this computer
     // would split them apart (the next save re-uploads the old place).
-    if (findLocalLink(workspaceName, payload.path)?.synced) {
+    // Same rule as Move to… in the menus: only when there IS a copy here.
+    // A cloud-only item in a group linked to a local folder moves freely
+    // (it used to be refused just for being in that group).
+    const link = findLocalLink(workspaceName, payload.path);
+    if (link?.synced && (payload.isFolder ? link.folderExists : !!link.note)) {
       setDropError("This syncs with your computer. Move it in your local folder instead; the cloud follows.");
       return;
     }
     try {
       await moveCloudEntry(userId, workspaceName, payload.path, newPath, payload.isFolder);
+      // Open notes that moved follow (the page too), or their next save
+      // would bring the old name back.
+      followCloudMove(workspaceName, payload.path, workspaceName, newPath, payload.isFolder, pathname ?? "", router.replace);
       onChanged();
     } catch (err) {
       setDropError(err instanceof CloudNameTakenError ? err.message : "Couldn't move it. Try again.");
-      console.error("Cloud move failed.", err);
+      if (!(err instanceof CloudNameTakenError)) console.error("Cloud move failed.", err);
     }
   }
 
@@ -431,8 +441,6 @@ export function CloudSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, userId, syncedEntries, cloudListVersion]);
 
-  if (status !== "signed-in") return null;
-
   const byWorkspace = new Map<string, (CloudEntry & { workspaceName: string })[]>();
   for (const entry of entries ?? []) {
     const list = byWorkspace.get(entry.workspaceName) ?? [];
@@ -450,6 +458,13 @@ export function CloudSection() {
     seen.set(base, n);
     labels.set(key, n === 1 ? base : `${base} (${n})`);
   }
+  // Shared so "Move to…" and the Trash name groups the same way.
+  const labelsKey = JSON.stringify([...labels]);
+  useEffect(() => {
+    useCloudWorkspaceStore.getState().setShownLabels(Object.fromEntries(JSON.parse(labelsKey)));
+  }, [labelsKey]);
+
+  if (status !== "signed-in") return null;
 
   function toggle(workspaceName: string, path: string) {
     setExpanded((prev) => ({ ...prev, [expandKey(workspaceName, path)]: !isExpanded(prev, workspaceName, path) }));
@@ -492,11 +507,13 @@ export function CloudSection() {
     // The extension is what tells every other part of the app (and other
     // devices) what kind of file it is, so it's always added.
     const fileName = withTypeExtension(name, fileType);
-    const path = newItem.parentPath ? `${newItem.parentPath}/${fileName}` : fileName;
+    const wanted = newItem.parentPath ? `${newItem.parentPath}/${fileName}` : fileName;
     const workspaceName = groupKey ?? newItem.workspaceName;
     setError(null);
     setNewItem(null);
     try {
+      // A taken name becomes "name (2)", like new local files.
+      const path = await freeCloudPath(userId, workspaceName, wanted);
       await createCloudFile(userId, workspaceName, path, fileType);
       refresh();
       // Open it straight away, like a new local file.

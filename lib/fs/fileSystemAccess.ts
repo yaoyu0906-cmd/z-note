@@ -71,6 +71,17 @@ export async function pickDirectory(
   return window.showDirectoryPicker({ mode: "readwrite", ...options });
 }
 
+/** pickDirectory, but null when the person cancels the picker (that's
+ *  not an error: nothing should happen). Other failures still throw. */
+export async function pickDirectoryOrCancel(options: PickDirectoryOptions = {}): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    return await pickDirectory(options);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") return null;
+    throw err;
+  }
+}
+
 export async function listNotesInDirectory(
   dirHandle: FileSystemDirectoryHandle
 ): Promise<OpenFile[]> {
@@ -108,7 +119,8 @@ export interface TreeFolderNode {
 
 export type TreeNode = TreeFileNode | TreeFolderNode;
 
-const IGNORED_ENTRY_NAMES = new Set([".git", ".DS_Store", "node_modules"]);
+// .z-note-trash: deleted files (lib/localTrash.ts), never listed, searched or synced.
+const IGNORED_ENTRY_NAMES = new Set([".git", ".DS_Store", "node_modules", ".z-note-trash"]);
 
 /**
  * Walks a directory recursively, building a full folder/file tree. Files

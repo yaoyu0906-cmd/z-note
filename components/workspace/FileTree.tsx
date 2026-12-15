@@ -1,5 +1,6 @@
 "use client";
 
+import { fileNameProblem } from "@/lib/fileName";
 import { useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import {
@@ -24,6 +25,7 @@ import { FileContextMenu } from "@/components/workspace/FileContextMenu";
 import { FolderContextMenu } from "@/components/workspace/FolderContextMenu";
 import type { Note } from "@/lib/types/note";
 import type { TreeNode } from "@/lib/fs/fileSystemAccess";
+import { isRouteFor } from "@/lib/noteRoute";
 
 const TYPE_ICON: Record<Note["type"], typeof FileText> = {
   md: FileText,
@@ -64,20 +66,30 @@ function InlineCreateRow({
   onCancel: () => void;
 }) {
   const [value, setValue] = useState("");
+  // A refused name used to make nothing, with no word why.
+  const problem = value.trim() ? fileNameProblem(value) : null;
+  const finish = () => (value.trim() && !problem ? onSubmit(value.trim()) : onCancel());
   return (
-    <input
-      autoFocus
-      value={value}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={() => (value.trim() ? onSubmit(value.trim()) : onCancel())}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") (value.trim() ? onSubmit(value.trim()) : onCancel());
-        if (e.key === "Escape") onCancel();
-      }}
-      placeholder="Folder name"
-      style={{ paddingLeft: `${depth * 14 + 28}px` }}
-      className="w-full text-sm bg-white dark:bg-surfaceDark border border-accent dark:border-accentDark rounded-sm py-1 pr-2 outline-none text-ink dark:text-inkDark"
-    />
+    <div>
+      <input
+        autoFocus
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={finish}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !problem) finish();
+          if (e.key === "Escape") onCancel();
+        }}
+        placeholder="Folder name"
+        style={{ paddingLeft: `${depth * 14 + 28}px` }}
+        className="w-full text-sm bg-white dark:bg-surfaceDark border border-accent dark:border-accentDark rounded-sm py-1 pr-2 outline-none text-ink dark:text-inkDark"
+      />
+      {problem && (
+        <p style={{ paddingLeft: `${depth * 14 + 28}px` }} className="pr-2 py-0.5 text-xs text-red-600 dark:text-red-400">
+          {problem}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -304,7 +316,7 @@ export function FileTree({ workspaceId }: FileTreeProps) {
     // already swapped the tab's id in place, so the tab store's active id
     // reflects the new one right after the move resolves.
     if (payload.kind === "file") {
-      const wasActiveRoute = pathname === `/note/${encodeURIComponent(payload.noteId)}`;
+      const wasActiveRoute = isRouteFor(pathname, "/note", payload.noteId);
       const before = useWorkspaceStore.getState().notes.find((n) => n.id === payload.noteId);
       const wasSynced = !!before?.workspaceId && useSyncStore.getState().isSynced(before.workspaceId, before.path);
       await moveNote(payload.noteId, workspaceId, targetPath);
@@ -319,7 +331,7 @@ export function FileTree({ workspaceId }: FileTreeProps) {
       }
     } else {
       const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-      const wasActiveRoute = activeIdBefore && pathname === `/note/${encodeURIComponent(activeIdBefore)}`;
+      const wasActiveRoute = activeIdBefore && isRouteFor(pathname, "/note", activeIdBefore);
       const wasSynced = useSyncStore.getState().isSynced(payload.workspaceId, payload.path);
       const newPath = await moveFolder({ workspaceId: payload.workspaceId, path: payload.path }, workspaceId, targetPath);
       if (wasSynced && newPath) resyncAfterMove(payload.workspaceId, payload.path, workspaceId, newPath, true);

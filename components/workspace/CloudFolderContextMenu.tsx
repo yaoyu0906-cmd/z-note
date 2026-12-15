@@ -1,10 +1,18 @@
 "use client";
 
+import { useFitOnScreen } from "@/lib/useFitOnScreen";
 import { useEffect, useRef, useState } from "react";
-import { FilePlus, FolderPlus, Pencil, Trash2, Check, X as XIcon, UserPlus } from "lucide-react";
+import { FilePlus, FolderPlus, FolderInput, Pencil, Trash2, Check, X as XIcon, UserPlus } from "lucide-react";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { usePathname, useRouter } from "next/navigation";
+import { closeDeletedTabs, forgetDeleted } from "@/lib/closeDeletedTabs";
+import { moveCloudItem } from "@/lib/sync";
+import { followCloudMove } from "@/lib/cloudMoveTabs";
+import { notifyCloudListChanged } from "@/lib/cloudListEvents";
+import { CloudMoveDestinationList } from "@/components/workspace/CloudMoveDestinationList";
+
+import { buildCloudNoteId } from "@/lib/cloudNote";
 import { cloudPathTaken, CloudNameTakenError, moveCloudEntry, removeCloudEntry } from "@/lib/sync";
 import { findLocalLink } from "@/lib/cloudLocal";
 import { assertLocalNameFree, askRenameConflict, LocalNameTakenError } from "@/lib/renameConflict";
@@ -14,6 +22,7 @@ import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useCloudWorkspaceStore } from "@/lib/store/useCloudWorkspaceStore";
 import { fileNameProblem } from "@/lib/fileName";
+import { isRouteFor } from "@/lib/noteRoute";
 
 interface CloudFolderContextMenuProps {
   workspaceName: string;
@@ -50,11 +59,13 @@ export function CloudFolderContextMenu({
   onNewFolder,
 }: CloudFolderContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const fitStyle = useFitOnScreen(menuRef, position);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(name);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showMoveList, setShowMoveList] = useState(false);
   const router = useRouter();
   const renameNote = useRenameNote();
   const pathname = usePathname();
@@ -81,14 +92,18 @@ export function CloudFolderContextMenu({
 
   async function commitRename() {
     const trimmed = renameValue.trim();
-    setRenaming(false);
-    if (!trimmed || trimmed === name) return;
+    if (trimmed === name) {
+      setRenaming(false);
+      return;
+    }
     // A group's display name can be anything; a folder's name can't hold "/".
-    const problem = isRoot ? null : fileNameProblem(trimmed);
+    const problem = !trimmed ? "Enter a name." : isRoot ? null : fileNameProblem(trimmed);
     if (problem) {
+      // Keep the box open so the name can be fixed.
       setError(problem);
       return;
     }
+    setRenaming(false);
     const userId = useAuthStore.getState().user?.id;
     if (!userId) return;
     setBusy(true);
@@ -131,7 +146,7 @@ export function CloudFolderContextMenu({
       // Rename the local folder; its cloud copy is then renamed in place.
       const routeBase = pathname?.startsWith("/canvas/") ? "/canvas" : "/note";
       const activeBefore = useTabsStore.getState().activeTabByPane.primary;
-      const wasActiveRoute = activeBefore && pathname === `${routeBase}/${encodeURIComponent(activeBefore)}`;
+      const wasActiveRoute = activeBefore && isRouteFor(pathname, routeBase, activeBefore);
       const finalPath = await useWorkspaceStore
         .getState()
         .moveFolder({ workspaceId: linkedFolder.workspaceId, path }, linkedFolder.workspaceId, parentPath, typed);
@@ -142,8 +157,42 @@ export function CloudFolderContextMenu({
       }
     } else {
       await moveCloudEntry(userId, workspaceName, path, newPath, true);
+      // Open notes inside it move to their new names (the page too), or
+      // their next save would bring the old folder back.
+      followCloudMove(workspaceName, path, workspaceName, newPath, true, pathname ?? "", router.replace);
     }
     onChanged();
+  }
+
+
+  /** Moves this cloud item to another cloud folder (any group). */
+  async function handleMove(toWorkspace: string, folderPath: string) {
+    setShowMoveList(false);
+    const userId = useAuthStore.getState().user?.id;
+    if (!userId) return;
+    // Moving only the cloud copy of a folder that syncs with a copy on
+    // this computer would split them apart (the next save re-uploads the
+    // old place). A cloud-only folder can move freely.
+    if (link?.synced && link.folderExists) {
+      setError("This syncs with your computer. Move it in your local folder instead; the cloud follows.");
+      return;
+    }
+    const itemName = path.split("/").pop() ?? path;
+    const newPath = folderPath ? `${folderPath}/${itemName}` : itemName;
+    setBusy(true);
+    setError(null);
+    try {
+      await moveCloudItem(userId, workspaceName, path, toWorkspace, newPath, true);
+      followCloudMove(workspaceName, path, toWorkspace, newPath, true, pathname, router.replace);
+      notifyCloudListChanged();
+      onChanged();
+      onClose();
+    } catch (err) {
+      setError(err instanceof CloudNameTakenError ? err.message : "Couldn't move it. Try again.");
+      if (!(err instanceof CloudNameTakenError)) console.error("Cloud move failed.", err);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleDelete() {
@@ -158,6 +207,9 @@ export function CloudFolderContextMenu({
       await removeCloudEntry(userId, workspaceName, path, true);
       // The local folder (if any) stays on this computer and stops syncing.
       if (link) useSyncStore.getState().forgetSynced(link.workspaceId, path, true);
+      const inside = buildCloudNoteId(workspaceName, path ? `${path}/` : "");
+      closeDeletedTabs((id) => id.startsWith(inside), pathname, router.push);
+      forgetDeleted((id) => id.startsWith(inside));
       onChanged();
     } finally {
       setBusy(false);
@@ -173,7 +225,10 @@ export function CloudFolderContextMenu({
         <input
           autoFocus
           value={renameValue}
-          onChange={(e) => setRenameValue(e.target.value)}
+          onChange={(e) => {
+            setRenameValue(e.target.value);
+            setError(null);
+          }}
           onKeyDown={(e) => e.key === "Enter" && commitRename()}
           className="flex-1 min-w-0 text-sm bg-transparent border-b border-line dark:border-lineDark outline-none text-ink dark:text-inkDark"
         />
@@ -198,7 +253,7 @@ export function CloudFolderContextMenu({
   return (
     <div
       ref={menuRef}
-      style={{ top: position.y, left: position.x }}
+      style={fitStyle}
       className="fixed z-50 w-52 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5"
     >
       <button onClick={() => { onNewFile(path); onClose(); }} className={item}>
@@ -223,6 +278,13 @@ export function CloudFolderContextMenu({
           {renameControl()}
           {errorNote()}
 
+          <button onClick={() => setShowMoveList((v) => !v)} disabled={busy} className={item}>
+        <FolderInput size={14} className="shrink-0" /> Move to…
+      </button>
+      {showMoveList && (
+        <CloudMoveDestinationList workspaceName={workspaceName} path={path} isFolder={true} onSelect={handleMove} />
+      )}
+
           <button
             onClick={() => {
               useUIStore.getState().openShare({ kind: "cloud", workspaceName, path, isFolder: true });
@@ -240,9 +302,10 @@ export function CloudFolderContextMenu({
             </p>
           ) : (
           <>
-          {confirmingDelete && linkedFolder && (
+          {confirmingDelete && (
             <p className="px-3 py-1 text-xs text-graphite dark:text-graphiteDark">
-              Only the cloud copy is deleted. The folder on your computer stays and stops syncing.
+              {linkedFolder && "Only the cloud copy is deleted. The folder on your computer stays and stops syncing. "}
+              You can restore it from the Trash for 30 days.
             </p>
           )}
           <button

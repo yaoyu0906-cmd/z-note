@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { PinMenu } from "@/components/layout/PinMenu";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Menu, Plus, FolderPlus, Folder } from "lucide-react";
+import { Menu, Plus, FolderPlus, Folder, Trash2 } from "lucide-react";
+import { TrashDialog } from "@/components/workspace/TrashDialog";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
@@ -14,6 +16,13 @@ import { CloudSection } from "@/components/workspace/CloudSection";
 import { SharedSection } from "@/components/collab/SharedSection";
 import { pathDirname } from "@/lib/fs/fileSystemAccess";
 import type { Note } from "@/lib/types/note";
+import { useAuthStore } from "@/lib/store/useAuthStore";
+import { pinnedNote, useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
+
+/** Cloud files and notes shared with you (not files in an open folder). */
+function isAccountNote(id: string): boolean {
+  return id.startsWith("cloud::") || id.startsWith("collab::");
+}
 
 function SidebarSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -68,9 +77,25 @@ export function Sidebar() {
   const toggleFolder = useWorkspaceStore((s) => s.toggleFolder);
 
   const [contextMenu, setContextMenu] = useState<{ note: Note; x: number; y: number } | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [pinMenu, setPinMenu] = useState<{ note: Note; x: number; y: number } | null>(null);
+
+  // Cloud and shared notes in Favorites / Recent belong to the signed-in account.
+  const authStatus = useAuthStore((s) => s.status);
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+  useEffect(() => {
+    if (authStatus !== "loading") useCloudPinsStore.getState().load(authStatus === "signed-in" ? userId : null);
+  }, [authStatus, userId]);
+  const pinnedFavorites = useCloudPinsStore((s) => s.favorites);
+  const knownPins = useCloudPinsStore((s) => s.known);
+  const signedIn = authStatus === "signed-in";
 
   function handleContextMenu(e: React.MouseEvent, note: Note) {
     e.preventDefault();
+    if (isAccountNote(note.id)) {
+      setPinMenu({ note, x: e.clientX, y: e.clientY });
+      return;
+    }
     setContextMenu({ note, x: e.clientX, y: e.clientY });
   }
 
@@ -89,12 +114,12 @@ export function Sidebar() {
     });
   }
 
-  const favorites = notes.filter((n) => n.isFavorite);
+  const favorites = [...notes.filter((n) => n.isFavorite), ...(signedIn ? pinnedFavorites.map(pinnedNote) : [])];
   const favoriteFolders = workspaces.flatMap((w) =>
     w.favoriteFolders.map((path) => ({ workspaceId: w.id, workspaceName: w.name, path }))
   );
   const recent = recentIds
-    .map((id) => notes.find((n) => n.id === id))
+    .map((id) => notes.find((n) => n.id === id) ?? (signedIn && isAccountNote(id) && knownPins[id] ? pinnedNote(knownPins[id]) : undefined))
     .filter((n): n is Note => Boolean(n));
   const filteredByTag = activeTagFilter ? notes.filter((n) => n.tagIds.includes(activeTagFilter)) : [];
 
@@ -112,6 +137,9 @@ export function Sidebar() {
           </IconButton>
           <IconButton label="New file" onClick={() => openNewFileDialog()}>
             <Plus size={14} />
+          </IconButton>
+          <IconButton label="Trash" onClick={() => setTrashOpen(true)}>
+            <Trash2 size={14} />
           </IconButton>
         </div>
       </div>
@@ -199,6 +227,15 @@ export function Sidebar() {
         </Link>
       </div>
 
+      <TrashDialog open={trashOpen} onClose={() => setTrashOpen(false)} />
+
+      {pinMenu && (
+        <PinMenu
+          item={{ id: pinMenu.note.id, title: pinMenu.note.title, type: pinMenu.note.type }}
+          position={{ x: pinMenu.x, y: pinMenu.y }}
+          onClose={() => setPinMenu(null)}
+        />
+      )}
       {contextMenu && (
         <FileContextMenu
           note={contextMenu.note}

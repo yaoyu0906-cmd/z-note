@@ -1,5 +1,6 @@
 "use client";
 
+import { ExportPdfButton } from "@/components/editor/ExportPdfButton";
 import { Undo2, Redo2, Grid3x3, ZoomIn, ZoomOut, Maximize, Pencil, Eye, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { EditableFilename } from "@/components/editor/EditableFilename";
@@ -26,6 +27,7 @@ interface CanvasTopBarProps {
   cloudSaveError?: string | null;
   aiPanelOpen: boolean;
   onToggleAIPanel: () => void;
+  onExportPdf: () => Promise<void> | void;
   /** View-only access: the Edit mode button is hidden. */
   readOnly?: boolean;
   /** Presence + Share, shown on the modes layer next to Edit / View. */
@@ -50,6 +52,7 @@ export function CanvasTopBar({
   cloudSaveError,
   aiPanelOpen,
   onToggleAIPanel,
+  onExportPdf,
   readOnly = false,
   collabSlot,
 }: CanvasTopBarProps) {
@@ -108,6 +111,8 @@ export function CanvasTopBar({
         <IconButton label="Reset view" onClick={onResetZoom}>
           <Maximize size={14} />
         </IconButton>
+
+        <ExportPdfButton run={onExportPdf} />
 
         <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
 

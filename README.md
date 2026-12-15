@@ -41,9 +41,14 @@ Each one only adds to the database and is safe to re-run:
   database instead of downloading every file to add up the sizes.
 - `supabase/cloud_search.sql`: lets the search box (Ctrl+P) find words
   inside your cloud files without downloading them.
+- `supabase/cloud_trash.sql`: deleted cloud files and folders go to a
+  Cloud trash for 30 days, where they can be restored.
+- `supabase/cloud_search_shared.sql` (after `cloud_search.sql`): the
+  search box also finds words inside notes shared with you.
 
-Without the last two the app still works: usage falls back to the slower
-check, and search just doesn't find words inside cloud-only files.
+Without the last four the app still works: usage falls back to the slower
+check, search just doesn't find words inside cloud-only or shared files,
+and deleting a cloud file deletes it straight away (no trash).
 
 ```bash
 npm run dev

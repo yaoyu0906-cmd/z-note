@@ -186,13 +186,28 @@ export async function pushFileEntry(
 
 /** Removes one cloud entry, and — for a folder — every entry nested under
  *  it, mirroring how deleteFolder() removes everything inside locally. */
+/** True when an RPC failed only because its SQL add-on hasn't been run. */
+function isMissingFunction(error: { code?: string; message?: string } | null): boolean {
+  return !!error && (error.code === "PGRST202" || error.code === "42883" || /could not find the function/i.test(error.message ?? ""));
+}
+
+/** Deletes a cloud file, or a folder and everything in it. With the
+ *  cloud_trash.sql add-on it goes to the trash (restorable for 30 days)
+ *  and this resolves to true; without it, it's deleted for good (false). */
 export async function removeCloudEntry(
   userId: string,
   workspaceName: string,
   path: string,
   isFolder: boolean
-): Promise<void> {
+): Promise<boolean> {
   const supabase = createClient();
+  const trashed = await supabase.rpc("cloud_trash_move", {
+    p_workspace_name: workspaceName,
+    p_path: path,
+    p_is_folder: isFolder,
+  });
+  if (!trashed.error) return true;
+  if (!isMissingFunction(trashed.error)) throw trashed.error;
   if (isFolder) {
     const { error } = await supabase
       .from("synced_files")
@@ -210,6 +225,61 @@ export async function removeCloudEntry(
       .eq("path", path);
     if (error) throw error;
   }
+  return false;
+}
+
+export interface CloudTrashItem {
+  batchId: string;
+  workspaceName: string;
+  /** The deleted file or folder (its old path). */
+  path: string;
+  isFolder: boolean;
+  fileType: NoteFileType | null;
+  /** Files inside it (1 for a single file). */
+  fileCount: number;
+  deletedAt: string;
+}
+
+/** The trash, newest first; null when cloud_trash.sql hasn't been run. */
+export async function listCloudTrash(): Promise<CloudTrashItem[] | null> {
+  const { data, error } = await createClient().rpc("cloud_trash_list");
+  if (isMissingFunction(error)) return null;
+  if (error) throw error;
+  return ((data ?? []) as {
+    batch_id: string;
+    workspace_name: string;
+    path: string;
+    is_folder: boolean;
+    file_type: NoteFileType | null;
+    item_count: number;
+    deleted_at: string;
+  }[]).map((r) => ({
+    batchId: r.batch_id,
+    workspaceName: r.workspace_name,
+    path: r.path,
+    isFolder: r.is_folder,
+    fileType: r.file_type,
+    fileCount: r.item_count,
+    deletedAt: r.deleted_at,
+  }));
+}
+
+/** Puts a deleted item back. Resolves to a message when it couldn't. */
+export async function restoreCloudTrash(batchId: string): Promise<string | null> {
+  const { error } = await createClient().rpc("cloud_trash_restore", { p_batch_id: batchId });
+  if (!error) return null;
+  const msg = error.message ?? "";
+  if (msg.includes("name_taken")) return "Something with that name is already there. Rename or move it first, then restore.";
+  if (msg.includes("quota_exceeded")) return "Not enough cloud storage left to restore this. Free up some space first.";
+  if (msg.includes("not_found")) return "It's no longer in the trash.";
+  console.error("Restore from trash failed.", error);
+  return "Couldn't restore it. Try again.";
+}
+
+/** Deletes one trash item for good, or empties the trash (null). */
+export async function deleteCloudTrash(batchId: string | null): Promise<void> {
+  const { error } = await createClient().rpc("cloud_trash_delete", { p_batch_id: batchId });
+  if (error) throw error;
 }
 
 /** Rewrites the path (and workspace, for a cross-workspace move) of an
@@ -283,6 +353,31 @@ export class CloudNameTakenError extends Error {
   }
 }
 
+/** `path` if nothing sits there in this cloud workspace yet, otherwise
+ *  the first free "name (2).ext", "name (3).ext"… next to it — the same
+ *  rule new local files follow. Case is ignored, as on Windows. */
+export async function freeCloudPath(userId: string, workspaceName: string, path: string): Promise<string> {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("synced_files")
+    .select("path")
+    .eq("user_id", userId)
+    .eq("workspace_name", workspaceName);
+  if (error) throw error;
+  const taken = new Set(((data ?? []) as { path: string }[]).map((row) => row.path.toLowerCase()));
+  if (!taken.has(path.toLowerCase())) return path;
+  const slash = path.lastIndexOf("/");
+  const dir = slash === -1 ? "" : path.slice(0, slash + 1);
+  const file = path.slice(slash + 1);
+  const dot = file.lastIndexOf(".");
+  const base = dot > 0 ? file.slice(0, dot) : file;
+  const ext = dot > 0 ? file.slice(dot) : "";
+  for (let n = 2; ; n++) {
+    const candidate = `${dir}${base} (${n})${ext}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
 /** True if anything already sits at `path` in this cloud workspace (the
  *  item itself, or — for a folder path — anything inside it). */
 export async function cloudPathTaken(userId: string, workspaceName: string, path: string): Promise<boolean> {
@@ -294,6 +389,46 @@ export async function cloudPathTaken(userId: string, workspaceName: string, path
     .eq("workspace_name", workspaceName);
   if (error) throw error;
   return ((data ?? []) as { path: string }[]).some((row) => row.path === path || row.path.startsWith(`${path}/`));
+}
+
+/** Moves a cloud-only file or folder to another folder, and/or another
+ *  cloud group, keeping its row ids (so shares and links survive).
+ *  Folders missing on the way are created. Refuses with
+ *  CloudNameTakenError when something already sits at the new path, or
+ *  when one of the new folders would be a file's name. */
+export async function moveCloudItem(
+  userId: string,
+  fromWorkspace: string,
+  oldPath: string,
+  toWorkspace: string,
+  newPath: string,
+  isFolder: boolean
+): Promise<void> {
+  if (fromWorkspace === toWorkspace && oldPath === newPath) return;
+  if (isFolder && fromWorkspace === toWorkspace && newPath.startsWith(`${oldPath}/`)) {
+    throw new Error("A folder can't be moved into itself.");
+  }
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("synced_files")
+    .select("path, is_folder")
+    .eq("user_id", userId)
+    .eq("workspace_name", toWorkspace);
+  if (error) throw error;
+  const rows = (data ?? []) as { path: string; is_folder: boolean }[];
+  const sameItem = (p: string) => fromWorkspace === toWorkspace && p.toLowerCase() === oldPath.toLowerCase();
+  if (rows.some((r) => !sameItem(r.path) && (r.path === newPath || r.path.startsWith(`${newPath}/`)))) {
+    throw new CloudNameTakenError(newPath);
+  }
+  const parents = newPath.split("/").slice(0, -1);
+  for (let i = 1; i <= parents.length; i++) {
+    const folder = parents.slice(0, i).join("/");
+    const existing = rows.find((r) => r.path === folder);
+    if (existing && !existing.is_folder) throw new CloudNameTakenError(folder);
+    if (!existing) await pushFolderEntry(userId, toWorkspace, folder);
+  }
+  await renameCloudEntryInPlace(userId, fromWorkspace, oldPath, toWorkspace, newPath, isFolder);
+  if (fromWorkspace === toWorkspace) rewriteCloudLinksLater(toWorkspace, oldPath, newPath, isFolder);
 }
 
 /** Renames/moves a cloud item (and, for a folder, everything inside it)
@@ -310,4 +445,11 @@ export async function moveCloudEntry(
   if (oldPath === newPath) return;
   if (await cloudPathTaken(userId, workspaceName, newPath)) throw new CloudNameTakenError(newPath);
   await renameCloudEntryInPlace(userId, workspaceName, oldPath, workspaceName, newPath, isFolder);
+  rewriteCloudLinksLater(workspaceName, oldPath, newPath, isFolder);
+}
+
+/** [[links]] to moved cloud files follow them (lib/linkRewrite.ts). Runs
+ *  after the caller has moved open tabs over to the new names. */
+function rewriteCloudLinksLater(workspaceName: string, oldPath: string, newPath: string, isFolder: boolean) {
+  void import("@/lib/linkRewrite").then((m) => m.rewriteCloudLinks(workspaceName, oldPath, newPath, isFolder));
 }

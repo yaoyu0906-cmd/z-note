@@ -1,18 +1,26 @@
 /**
  * Checks a file or folder name typed into a "New file / New folder" box or
- * a rename box. Returns why it can't be used, or null if it's fine.
- * "/" and "\" would silently turn the name into a folder path (a title
- * like "<b>x</b>" became a folder "<b>x<" holding a file "b>"), so they're
- * refused with a clear message instead. Any other character — accents,
- * Chinese, emoji, "<", ">" — is allowed.
+ * a rename box, local or cloud. Returns why it can't be used, or null if
+ * it's fine. "/" and "\" would silently turn the name into a folder path
+ * (a title like "<b>x</b>" became a folder "<b>x<" holding a file "b>").
+ * Cloud names follow the same rules as files on this computer: a cloud
+ * note can be downloaded or synced to a folder here, and Windows refuses
+ * < > : " | ? *, names ending in a dot and names like CON or NUL. Letters
+ * in any language, emoji, "-", "_", "(", "&" and the like are all fine.
  */
 export function fileNameProblem(name: string): string | null {
   const trimmed = name.trim();
   if (!trimmed) return "Enter a name.";
-  if (/[\/]/.test(trimmed)) return "A name can't contain “/” or “\”. To put it in a folder, create it inside that folder.";
+  if (/[\\/]/.test(trimmed)) return "A name can't contain “/” or “\\”. To put it in a folder, create it inside that folder.";
   if (trimmed === "." || trimmed === "..") return "Pick another name.";
+  // Z-Note's own trash folder (lib/localTrash.ts), hidden from the file list.
+  if (trimmed.toLowerCase() === ".z-note-trash") return "That name is used by Z-Note. Pick another name.";
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f]/.test(trimmed)) return "A name can't contain control characters.";
+  const bad = trimmed.match(/[<>:"|?*]/g);
+  if (bad) return `A name can't contain ${[...new Set(bad)].map((c) => `“${c}”`).join(" or ")}.`;
+  if (trimmed.endsWith(".")) return "A name can't end with a dot.";
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(trimmed)) return "That name is reserved by Windows. Pick another name.";
   return null;
 }
 

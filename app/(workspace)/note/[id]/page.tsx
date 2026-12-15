@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
+import { useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
 import { NoteEditorRouter } from "@/components/editor/NoteEditorRouter";
 import { SCRATCH_PAD_NOTE_ID, SCRATCH_PAD_TITLE } from "@/lib/scratchPad";
 import { isCloudNoteId, loadCloudNote } from "@/lib/cloudNote";
@@ -120,7 +121,11 @@ export default function NotePage() {
     if (!note) return;
     openTab(note);
     setActiveTab(note.id);
-    if (params.id !== "new" && decodedId !== SCRATCH_PAD_NOTE_ID && !isCloudOnly) touchRecent(note.id);
+    if (params.id !== "new" && decodedId !== SCRATCH_PAD_NOTE_ID) {
+      touchRecent(note.id);
+      // Cloud and shared notes are listed in Recent by name.
+      if (isCloudOnly) useCloudPinsStore.getState().remember({ id: note.id, title: note.title, type: note.type });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?.id]);
 

@@ -1,8 +1,9 @@
 import { create } from "zustand";
+import { moveToLocalTrash, restoreLocalTrash } from "@/lib/localTrash";
 import type { Note, Tag, NoteType } from "@/lib/types/note";
 import { MOCK_NOTES, MOCK_TAGS } from "@/lib/mock/notes";
 import {
-  pickDirectory,
+  pickDirectoryOrCancel,
   isFileSystemAccessSupported,
   readFile,
   writeFile,
@@ -218,6 +219,8 @@ interface WorkspaceState {
   renameNote: (noteId: string, updates: { title?: string; path?: string }) => Promise<string>;
   deleteNote: (noteId: string) => Promise<void>;
   deleteFolder: (workspaceId: string, path: string) => Promise<void>;
+  /** Puts a trashed file/folder back. Returns why it couldn't, or null. */
+  restoreFromTrash: (workspaceId: string, batchId: string) => Promise<string | null>;
 
   createTag: (label: string, color: string, workspaceId?: string) => string;
   renameTag: (tagId: string, label: string) => void;
@@ -228,6 +231,12 @@ interface WorkspaceState {
   setActiveTagFilter: (tagId: string | null) => void;
 
   setNoteContent: (noteId: string, content: string) => void;
+}
+
+/** Renamed or moved notes: [[links]] to them in the same folder follow
+ *  (lib/linkRewrite.ts). Loaded on demand, as it uses this store too. */
+function rewriteLinksLater(workspaceId: string, moves: { oldPath: string; newPath: string }[]) {
+  void import("@/lib/linkRewrite").then((m) => m.rewriteLocalLinks(workspaceId, moves));
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -243,7 +252,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   recentNoteIds: MOCK_NOTES.slice(0, 3).map((n) => n.id),
 
   addWorkspace: async () => {
-    const dirHandle = await pickDirectory({ id: "z-note-workspace" });
+    const dirHandle = await pickDirectoryOrCancel({ id: "z-note-workspace" });
+    if (!dirHandle) return; // picker cancelled
     const { entry, notes, tags, fileHandles } = await loadWorkspaceContents(dirHandle);
     set((s) => {
       // First real workspace replaces the demo/mock notes; after that,
@@ -262,7 +272,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   addDefaultWorkspace: async () => {
-    const root = await pickDirectory({ id: "z-note-workspace", startIn: "desktop" });
+    const root = await pickDirectoryOrCancel({ id: "z-note-workspace", startIn: "desktop" });
+    if (!root) return; // picker cancelled
     const zNoteDir = await getOrCreateSubdirectory(root, "Z-Note");
     let { entry, notes, tags, fileHandles } = await loadWorkspaceContents(zNoteDir);
     if (notes.length === 0) {
@@ -285,7 +296,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   changeWorkspaceFolder: async (workspaceId) => {
-    const dirHandle = await pickDirectory({ id: "z-note-workspace" });
+    const dirHandle = await pickDirectoryOrCancel({ id: "z-note-workspace" });
+    if (!dirHandle) return; // picker cancelled
     const { entry, notes, tags, fileHandles } = await loadWorkspaceContents(dirHandle);
     set((s) => ({
       // Swap this slot's folder for a new one. The new folder may carry an
@@ -525,6 +537,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
 
       useTabsStore.getState().renameTabId(noteId, newId, newTitle);
+      if (sameWorkspace) rewriteLinksLater(targetWorkspaceId, [{ oldPath: note.path, newPath }]);
       await get().refreshWorkspaceTreeOnly(sourceEntry.id);
       if (targetEntry.id !== sourceEntry.id) await get().refreshWorkspaceTreeOnly(targetEntry.id);
       await persistWorkspaceMeta(sourceEntry.id, get());
@@ -565,7 +578,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const newRootDir = await targetParentDir.getDirectoryHandle(finalName, { create: true });
       const newRootPath = targetFolderPath ? `${targetFolderPath}/${finalName}` : finalName;
 
-      const idMap: { oldId: string; newId: string; newPath: string; newTitle: string }[] = [];
+      const idMap: { oldId: string; newId: string; oldPath: string; newPath: string; newTitle: string }[] = [];
       const newFileHandles: Record<string, FileSystemFileHandle> = {};
 
       // Recursively copies every file and subfolder into the new location,
@@ -595,7 +608,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             const oldId = compositeId(source.workspaceId, childSrcPath);
             const newId = compositeId(targetWorkspaceId, childDestPath);
             newFileHandles[newId] = newFileHandle;
-            idMap.push({ oldId, newId, newPath: childDestPath, newTitle: name.replace(/\.(md|txt|note|canvas)$/, "") });
+            idMap.push({ oldId, newId, oldPath: childSrcPath, newPath: childDestPath, newTitle: name.replace(/\.(md|txt|note|canvas)$/, "") });
           }
         }
       }
@@ -646,6 +659,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
 
       for (const m of idMap) useTabsStore.getState().renameTabId(m.oldId, m.newId, m.newTitle);
+      if (sameWorkspace) rewriteLinksLater(targetWorkspaceId, idMap.map((m) => ({ oldPath: m.oldPath, newPath: m.newPath })));
 
       const workspacesToRefresh = new Set([sourceEntry.id, targetEntry.id]);
       for (const id of workspacesToRefresh) await get().refreshWorkspaceTreeOnly(id);
@@ -883,6 +897,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (note.workspaceId && newPath !== note.path) {
       const { resyncAfterMove } = await import("@/lib/store/useSyncStore");
       resyncAfterMove(note.workspaceId, note.path, note.workspaceId, newPath, false);
+      rewriteLinksLater(note.workspaceId, [{ oldPath: note.path, newPath }]);
     }
     return newId;
   },
@@ -895,10 +910,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (note.hasLocalHandle && note.workspaceId) {
       const entry = state.workspaces.find((w) => w.id === note.workspaceId);
       if (entry) {
-        const parentPath = pathDirname(note.path);
-        const parentHandle = entry.folderHandles[parentPath] ?? entry.dirHandle;
         try {
-          await parentHandle.removeEntry(pathBasename(note.path));
+          // Into the folder's trash, with its tags, so it can be restored.
+          await moveToLocalTrash(entry.dirHandle, {
+            path: note.path,
+            isFolder: false,
+            noteTags: note.tagIds.length ? { [note.path]: note.tagIds } : {},
+            favorites: note.isFavorite ? [note.path] : [],
+            favoriteFolders: [],
+          });
         } catch (err) {
           console.error("Failed to delete file from disk.", err);
           return;
@@ -929,10 +949,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const entry = state.workspaces.find((w) => w.id === workspaceId);
     if (!entry) return;
 
-    const parentPath = pathDirname(path);
-    const parentHandle = entry.folderHandles[parentPath] ?? entry.dirHandle;
+    const inside = (p: string) => p === path || p.startsWith(`${path}/`);
+    const notesInside = state.notes.filter((n) => n.workspaceId === workspaceId && inside(n.path));
     try {
-      await parentHandle.removeEntry(pathBasename(path), { recursive: true });
+      // Into the folder's trash, with its tags and favorites, so it can be restored.
+      await moveToLocalTrash(entry.dirHandle, {
+        path,
+        isFolder: true,
+        noteTags: Object.fromEntries(notesInside.filter((n) => n.tagIds.length).map((n) => [n.path, n.tagIds])),
+        favorites: notesInside.filter((n) => n.isFavorite).map((n) => n.path),
+        favoriteFolders: entry.favoriteFolders.filter(inside),
+      });
     } catch (err) {
       console.error("Failed to delete folder from disk.", err);
       return;
@@ -962,6 +989,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     await get().refreshWorkspaceTreeOnly(workspaceId);
     await persistWorkspaceMeta(workspaceId, get());
+  },
+
+  restoreFromTrash: async (workspaceId, batchId) => {
+    const entry = get().workspaces.find((w) => w.id === workspaceId);
+    if (!entry) return "That folder isn't open.";
+    let result: Awaited<ReturnType<typeof restoreLocalTrash>>;
+    try {
+      result = await restoreLocalTrash(entry.dirHandle, batchId);
+    } catch (err) {
+      console.error("Failed to restore from the trash.", err);
+      return "Couldn't restore it. Try again.";
+    }
+    if ("problem" in result) return result.problem;
+    const { info } = result;
+
+    await get().refreshWorkspace(workspaceId);
+    // Its tags (those that still exist) and favorites come back too.
+    const tagIds = new Set(get().tags.map((t) => t.id));
+    set((s) => ({
+      notes: s.notes.map((n) => {
+        if (n.workspaceId !== workspaceId) return n;
+        const tags = info.noteTags[n.path]?.filter((id) => tagIds.has(id));
+        const fav = info.favorites.includes(n.path);
+        return tags?.length || fav ? { ...n, tagIds: tags?.length ? tags : n.tagIds, isFavorite: n.isFavorite || fav } : n;
+      }),
+      workspaces: s.workspaces.map((w) =>
+        w.id === workspaceId
+          ? { ...w, favoriteFolders: [...w.favoriteFolders, ...info.favoriteFolders.filter((p) => !w.favoriteFolders.includes(p))] }
+          : w
+      ),
+    }));
+    await persistWorkspaceMeta(workspaceId, get());
+    return null;
   },
 
   createTag: (label, color, workspaceId) => {

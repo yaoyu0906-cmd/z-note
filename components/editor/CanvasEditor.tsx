@@ -16,6 +16,7 @@ import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
+import { useDraftFromOtherPane } from "@/lib/useDraftFromOtherPane";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
 import { useCloudRealtime } from "@/lib/useCloudRealtime";
@@ -31,7 +32,8 @@ import { useCollabSession, useSessionCursors, useSessionSnapshot, collabReadOnly
 import { createCanvasStrategy } from "@/lib/collab/strategies";
 import { isCollabNoteId } from "@/lib/collab/ids";
 import { collabNotePermission } from "@/lib/collab/collabNote";
-import { screenToCanvas } from "@/lib/canvas/geometry";
+import { getCombinedBounds, screenToCanvas } from "@/lib/canvas/geometry";
+import { canvasSnapshot, printToPdf, visibleBackground } from "@/lib/exportPdf";
 import type { CollabSession } from "@/lib/collab/session";
 import type { CanvasToolId, FileLinkElement, ImageElement } from "@/lib/canvas/types";
 import type { CanvasShortcutAction } from "@/lib/types/shortcuts";
@@ -101,6 +103,17 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   const elementsRef = useRef(state.elements);
   elementsRef.current = state.elements;
   const sessionRef = useRef<CollabSession | null>(null);
+  /** True while this pane is writing the shared draft itself, so it
+   *  doesn't take its own write for the other split pane's. */
+  const writingDraftRef = useRef(false);
+  const writeDraft = (write: () => void) => {
+    writingDraftRef.current = true;
+    try {
+      write();
+    } finally {
+      writingDraftRef.current = false;
+    }
+  };
   const {
     tool, setTool, selectedIds, selectedElements, style, setStyle,
     deleteElements, duplicateElements, selectAll, clearSelection, reorder,
@@ -119,7 +132,7 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
     }
     const baseline = loadedContent ?? JSON.stringify(state.toDocument());
     lastSavedRef.current = baseline;
-    useDraftStore.getState().markSaved(note.id, baseline);
+    writeDraft(() => useDraftStore.getState().markSaved(note.id, baseline));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
 
@@ -129,16 +142,51 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   // beforeunload dirty checks) see the same in-progress edits Canvas's
   // own isDirty already tracks internally.
   const draftDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The elements last taken in from the other split pane (JSON). Until
+  // this pane draws something itself they aren't written back (the other
+  // pane may have moved on by then, and the echo would undo that).
+  const fromOtherPaneRef = useRef<string | null>(null);
+  /** Writes what this pane holds to the shared draft now. Saving calls it
+   *  too: a save within the 250 ms wait used to clear "unsaved" first, so
+   *  the wait was cancelled, the other pane never got the new shapes, and
+   *  its next edit wrote them away again. */
+  const flushDraft = () => {
+    if (draftDebounceRef.current) clearTimeout(draftDebounceRef.current);
+    draftDebounceRef.current = null;
+    const doc = toDocumentRef.current();
+    if (fromOtherPaneRef.current !== null) {
+      if (JSON.stringify(doc.elements) === fromOtherPaneRef.current) return;
+      fromOtherPaneRef.current = null; // this pane's own change from here on
+    }
+    writeDraft(() => useDraftStore.getState().setDraft(note.id, JSON.stringify(doc)));
+  };
+  const flushDraftRef = useRef(flushDraft);
+  flushDraftRef.current = flushDraft;
   useEffect(() => {
     if (!isDirty) return;
     if (draftDebounceRef.current) clearTimeout(draftDebounceRef.current);
-    draftDebounceRef.current = setTimeout(() => {
-      useDraftStore.getState().setDraft(note.id, JSON.stringify(toDocument()));
-    }, 250);
+    draftDebounceRef.current = setTimeout(() => flushDraftRef.current(), 250);
     return () => {
       if (draftDebounceRef.current) clearTimeout(draftDebounceRef.current);
     };
   }, [isDirty, toDocument, note.id]);
+
+  // The same canvas open in the other split pane: take its drawing in.
+  // Each pane keeps its own zoom and position. A shared canvas with a
+  // live session is already kept in step by it.
+  useDraftFromOtherPane(note.id, (draft) => {
+    if (sessionRef.current || writingDraftRef.current) return;
+    let elements;
+    try {
+      elements = parseCanvasDocument(draft).elements;
+    } catch {
+      return;
+    }
+    const incoming = JSON.stringify(elements);
+    if (incoming === JSON.stringify(elementsRef.current)) return;
+    fromOtherPaneRef.current = incoming;
+    state.replaceElements(elements);
+  });
 
   // Load real file content once the handle resolves (mirrors RichNoteEditor/MarkdownEditor).
   useEffect(() => {
@@ -169,7 +217,7 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
       const doc = parseCanvasDocument(loadedContent);
       state.loadDocument(doc);
       lastSavedRef.current = loadedContent;
-      useDraftStore.getState().markSaved(note.id, loadedContent);
+      writeDraft(() => useDraftStore.getState().markSaved(note.id, loadedContent));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedContent]);
@@ -249,7 +297,8 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   // unsaved until the newer content has been saved too (the registry runs
   // the follow-up pass).
   useEffect(() => {
-    registerSave(note.id, async () => {
+    const unregister = registerSave(note.id, async () => {
+      flushDraftRef.current();
       const json = JSON.stringify(toDocumentRef.current());
       const live = sessionRef.current;
       if (live) {
@@ -303,7 +352,7 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
       useDraftStore.getState().markSnapshotSaved(note.id, json);
       if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, json);
     });
-    return () => registerSave(note.id, null);
+    return unregister;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle, note.id, note.workspaceId, note.path, note.type, registerSave, setNoteContent, markSaved]);
 
@@ -582,6 +631,23 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
         cloudSaveError={cloudSaveError}
         aiPanelOpen={aiPanelOpen}
         onToggleAIPanel={() => setAIPanelOpen(!aiPanelOpen)}
+        onExportPdf={() => {
+          const svg = containerRef.current?.querySelector<SVGSVGElement>("svg[data-canvas-surface]");
+          if (!svg) return;
+          // The whole board on one page, framed to fit every element; an
+          // empty board prints what's on screen.
+          const shot = canvasSnapshot(svg, getCombinedBounds(state.elements)) ?? {
+            html: svg.outerHTML,
+            width: svg.clientWidth,
+            height: svg.clientHeight,
+          };
+          return printToPdf({
+            title: note.title,
+            bodyHtml: shot.html,
+            background: visibleBackground(svg),
+            page: { width: shot.width, height: shot.height },
+          });
+        }}
         readOnly={readOnly}
         collabSlot={
           <>

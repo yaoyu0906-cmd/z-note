@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LogIn, LogOut, Cloud, CloudOff, ImageUp } from "lucide-react";
+import { useSignOut } from "@/lib/useSignOut";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { formatBytes } from "@/lib/sync";
@@ -12,9 +13,20 @@ import { IconButton } from "@/components/ui";
  *  when one's available (custom upload or Google), otherwise the same
  *  initials-circle look it always had. */
 function AvatarGlyph({ avatarUrl, initial }: { avatarUrl: string | null; initial: string }) {
-  if (avatarUrl) {
-    // eslint-disable-next-line @next/next/no-img-element -- small avatar, not worth next/image's overhead here
-    return <img src={avatarUrl} alt="" className="h-5 w-5 rounded-full object-cover" />;
+  // A photo that fails to load (Google refuses some requests) falls back
+  // to the initial instead of a broken image.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (avatarUrl && failedUrl !== avatarUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- small avatar, not worth next/image's overhead here
+      <img
+        src={avatarUrl}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={() => setFailedUrl(avatarUrl)}
+        className="h-5 w-5 rounded-full object-cover"
+      />
+    );
   }
   return (
     <span className="h-5 w-5 rounded-full bg-accentSoft dark:bg-accentSoftDark flex items-center justify-center text-[10px] text-accent dark:text-accentDark">
@@ -27,7 +39,7 @@ export function AccountMenu() {
   const router = useRouter();
   const status = useAuthStore((s) => s.status);
   const user = useAuthStore((s) => s.user);
-  const signOut = useAuthStore((s) => s.signOut);
+  const signOut = useSignOut();
   const uploadAvatar = useAuthStore((s) => s.uploadAvatar);
   const usageBytes = useSyncStore((s) => s.usageBytes);
   const quotaBytes = useSyncStore((s) => s.quotaBytes);

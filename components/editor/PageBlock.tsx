@@ -48,9 +48,17 @@ export function PageBlock({ value, onChange, title, onTitleChange, onDelete }: P
   }, []);
 
   function syncScroll() {
-    if (!textareaRef.current) return;
-    const { scrollTop, scrollLeft } = textareaRef.current;
-    if (gutterRef.current) gutterRef.current.scrollTop = scrollTop;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const { scrollTop, scrollLeft } = textarea;
+    if (gutterRef.current) {
+      // A long line gives the code a horizontal scrollbar, which the line
+      // numbers don't have. Without matching space under the numbers they
+      // can't scroll as far, and drift a few pixels at the very bottom.
+      const scrollbar = textarea.offsetHeight - textarea.clientHeight;
+      gutterRef.current.style.paddingBottom = `${12 + scrollbar}px`;
+      gutterRef.current.scrollTop = scrollTop;
+    }
     if (highlightRef.current) {
       highlightRef.current.scrollTop = scrollTop;
       highlightRef.current.scrollLeft = scrollLeft;
@@ -58,6 +66,12 @@ export function PageBlock({ value, onChange, title, onTitleChange, onDelete }: P
   }
 
   const lineCount = Math.max(1, code.split("\n").length);
+
+  // Re-align when the code (and so its scrollbars) or the layout changes.
+  useEffect(() => {
+    syncScroll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, view]);
 
   return (
     <div className="border border-line dark:border-lineDark rounded-md overflow-hidden">

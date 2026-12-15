@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Dialog, Input } from "@/components/ui";
 import { useUIStore } from "@/lib/store/useUIStore";
@@ -15,9 +15,11 @@ import { cloudGroupLabel, useCloudWorkspaceStore } from "@/lib/store/useCloudWor
 import { fetchAllCloudEntries, type CloudEntry } from "@/lib/sync";
 import { findLocalLink } from "@/lib/cloudLocal";
 import { buildCloudNoteId } from "@/lib/cloudNote";
+import { buildCollabNoteId } from "@/lib/collab/ids";
 import { createClient } from "@/lib/supabase/client";
 
-type TextHit = { id: string; type: string; title: string; snippet: string; cloud?: boolean };
+/** tag: where a hit lives when it isn't a file on this computer. */
+type TextHit = { id: string; type: string; title: string; snippet: string; tag?: "Cloud" | "Shared" };
 
 /** Words inside the person's own cloud files, searched in the database
  *  (supabase/cloud_search.sql) — nothing is downloaded. The excerpts are
@@ -37,10 +39,28 @@ async function searchCloudText(q: string): Promise<TextHit[]> {
       type: row.file_type === "canvas" ? "canvas" : "note",
       title: name.replace(/\.[^./]+$/, ""),
       snippet: row.excerpt,
-      cloud: true,
+      tag: "Cloud",
     });
   }
   return hits;
+}
+
+/** Words inside notes other people shared with you (directly or in a
+ *  shared folder), searched in the database (supabase/cloud_search_shared.sql).
+ *  If that add-on hasn't been run yet, this just finds nothing. */
+async function searchSharedText(q: string): Promise<TextHit[]> {
+  const { data, error } = await createClient().rpc("cloud_search_shared", { q });
+  if (error || !Array.isArray(data)) return [];
+  return (data as { file_id: string; path: string; file_type: string; excerpt: string }[]).map((row) => {
+    const name = row.path.split("/").pop() ?? row.path;
+    return {
+      id: buildCollabNoteId(row.file_id),
+      type: row.file_type === "canvas" ? "canvas" : "note",
+      title: name.replace(/\.[^./]+$/, ""),
+      snippet: row.excerpt,
+      tag: "Shared" as const,
+    };
+  });
 }
 
 interface CommandCtx {
@@ -96,6 +116,7 @@ export function CommandPalette() {
     let cancelled = false;
     const timer = setTimeout(async () => {
       const cloudSearch = userId ? searchCloudText(q).catch(() => []) : Promise.resolve([] as TextHit[]);
+      const sharedSearch = userId ? searchSharedText(q).catch(() => []) : Promise.resolve([] as TextHit[]);
       const hits: TextHit[] = [];
       for (const note of notes) {
         if (cancelled || hits.length >= 8) break;
@@ -107,8 +128,8 @@ export function CommandPalette() {
         const snippet = (start > 0 ? "…" : "") + text.slice(start, at + q.length + 50).trim();
         hits.push({ id: note.id, type: note.type, title: note.title, snippet });
       }
-      const cloudHits = await cloudSearch;
-      if (!cancelled) setTextHits([...hits, ...cloudHits]);
+      const [cloudHits, sharedHits] = await Promise.all([cloudSearch, sharedSearch]);
+      if (!cancelled) setTextHits([...hits, ...cloudHits, ...sharedHits]);
     }, 250);
     return () => {
       cancelled = true;
@@ -185,6 +206,67 @@ export function CommandPalette() {
     close();
   }
 
+  function runCommand(cmd: (typeof COMMANDS)[number]) {
+    cmd.run({
+      router,
+      openQuickNote: () => setQuickNoteOpen(true),
+      openNewFile: () => openNewFileDialog(),
+      openScratchPad: () => router.push(`/note/${SCRATCH_PAD_NOTE_ID}`),
+      toggleSidebar,
+      toggleTheme: () => setThemeMode(themeMode === "dark" ? "light" : "dark"),
+      toggleSplit,
+      addWorkspace,
+      save: () => useActiveEditorStore.getState().triggerSave(),
+    });
+    close();
+  }
+
+  // Keyboard: every result in the order shown, one of them highlighted.
+  // Up/Down move the highlight, Enter opens it; it starts on the first
+  // result whenever the search changes.
+  const actions: (() => void)[] = [
+    ...filteredCommands.map((cmd) => () => runCommand(cmd)),
+    ...filteredQuickNotes.map((n) => () => openNote(n.id, n.type)),
+    ...filteredNotes.map((n) => () => openNote(n.id, n.type)),
+    ...filteredCloud.map((h) => () => openNote(h.id, h.type)),
+    ...textHits.map((h) => () => openNote(h.id, h.type)),
+  ];
+  const [active, setActive] = useState(0);
+  useEffect(() => setActive(0), [query, open]);
+  const current = actions.length ? Math.min(active, actions.length - 1) : -1;
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [current]);
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return; // still typing with an input method (e.g. Chinese)
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!actions.length) return;
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setActive((current + step + actions.length) % actions.length);
+    } else if (e.key === "Enter" && current >= 0) {
+      e.preventDefault();
+      actions[current]();
+    }
+  }
+
+  // Each result's position in `actions` (counted as they're drawn), and
+  // the highlight + hover handling that goes with it.
+  let position = 0;
+  function resultProps(run: () => void) {
+    const i = position++;
+    return {
+      onClick: run,
+      onMouseMove: () => i !== current && setActive(i),
+      "data-active": i === current,
+      className: `w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark ${
+        i === current ? "bg-accentSoft dark:bg-accentSoftDark" : ""
+      }`,
+    };
+  }
+
   return (
     <Dialog open={open} onClose={close} placement="top">
       <div className="p-2">
@@ -192,32 +274,16 @@ export function CommandPalette() {
           autoFocus
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleKeyDown}
           placeholder="Search notes or type a command…"
         />
       </div>
-      <div className="max-h-80 overflow-y-auto zn-scroll py-1">
+      <div ref={listRef} className="max-h-80 overflow-y-auto zn-scroll py-1">
         {filteredCommands.length > 0 && (
           <div className="px-2 py-1">
             <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Commands</p>
             {filteredCommands.map((cmd) => (
-              <button
-                key={cmd.id}
-                onClick={() => {
-                  cmd.run({
-                    router,
-                    openQuickNote: () => setQuickNoteOpen(true),
-                    openNewFile: () => openNewFileDialog(),
-                    openScratchPad: () => router.push(`/note/${SCRATCH_PAD_NOTE_ID}`),
-                    toggleSidebar,
-                    toggleTheme: () => setThemeMode(themeMode === "dark" ? "light" : "dark"),
-                    toggleSplit,
-                    addWorkspace,
-                    save: () => useActiveEditorStore.getState().triggerSave(),
-                  });
-                  close();
-                }}
-                className="w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-              >
+              <button key={cmd.id} {...resultProps(() => runCommand(cmd))}>
                 {cmd.label}
               </button>
             ))}
@@ -229,11 +295,7 @@ export function CommandPalette() {
               Quick Notes
             </p>
             {filteredQuickNotes.map((note) => (
-              <button
-                key={note.id}
-                onClick={() => openNote(note.id, note.type)}
-                className="w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-              >
+              <button key={note.id} {...resultProps(() => openNote(note.id, note.type))}>
                 {note.title}
               </button>
             ))}
@@ -243,11 +305,7 @@ export function CommandPalette() {
           <div className="px-2 py-1">
             <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Notes</p>
             {filteredNotes.map((note) => (
-              <button
-                key={note.id}
-                onClick={() => openNote(note.id, note.type)}
-                className="w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-              >
+              <button key={note.id} {...resultProps(() => openNote(note.id, note.type))}>
                 {note.title}
               </button>
             ))}
@@ -257,11 +315,7 @@ export function CommandPalette() {
           <div className="px-2 py-1">
             <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Cloud</p>
             {filteredCloud.map((hit) => (
-              <button
-                key={hit.id}
-                onClick={() => openNote(hit.id, hit.type)}
-                className="w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-              >
+              <button key={hit.id} {...resultProps(() => openNote(hit.id, hit.type))}>
                 <span className="block">{hit.title}</span>
                 <span className="block truncate text-xs text-graphite dark:text-graphiteDark">{hit.group}</span>
               </button>
@@ -272,14 +326,10 @@ export function CommandPalette() {
           <div className="px-2 py-1">
             <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">In note text</p>
             {textHits.map((hit) => (
-              <button
-                key={hit.id}
-                onClick={() => openNote(hit.id, hit.type)}
-                className="w-full text-left px-2 py-1.5 text-sm rounded text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-              >
+              <button key={hit.id} {...resultProps(() => openNote(hit.id, hit.type))}>
                 <span className="block">
                   {hit.title}
-                  {hit.cloud && <span className="ml-2 text-[11px] text-graphite dark:text-graphiteDark">Cloud</span>}
+                  {hit.tag && <span className="ml-2 text-[11px] text-graphite dark:text-graphiteDark">{hit.tag}</span>}
                 </span>
                 <span className="block truncate text-xs text-graphite dark:text-graphiteDark">{hit.snippet}</span>
               </button>

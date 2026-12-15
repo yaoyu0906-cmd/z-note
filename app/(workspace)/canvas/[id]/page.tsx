@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
+import { useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
 import { NoteEditorRouter } from "@/components/editor/NoteEditorRouter";
 import { isCloudNoteId, loadCloudNote } from "@/lib/cloudNote";
 import { isCollabNoteId } from "@/lib/collab/ids";
@@ -70,7 +71,9 @@ export default function CanvasPage() {
     if (!note) return;
     openTab(note);
     setActiveTab(note.id);
-    if (!isCloudOnly) touchRecent(note.id);
+    touchRecent(note.id);
+    // Cloud and shared notes are listed in Recent by name.
+    if (isCloudOnly) useCloudPinsStore.getState().remember({ id: note.id, title: note.title, type: note.type });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?.id]);
 

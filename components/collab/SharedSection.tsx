@@ -17,6 +17,8 @@ import {
   Users,
 } from "lucide-react";
 import { IconButton } from "@/components/ui";
+import { PinMenu } from "@/components/layout/PinMenu";
+import type { PinnedItem } from "@/lib/store/useCloudPinsStore";
 import { Avatar } from "@/components/collab/Avatar";
 import { ShareDialog } from "@/components/collab/ShareDialog";
 import { usePeerColor } from "@/components/collab/PresenceBar";
@@ -43,6 +45,23 @@ function routeFor(fileType: NoteFileType | null, id: string) {
 
 const rowClass =
   "w-full flex items-center gap-1.5 py-1 pr-2 text-sm text-left hover:bg-accentSoft dark:hover:bg-accentSoftDark group";
+
+/** A shared file as a Favorites entry. */
+function pinFor(fileId: string, path: string, fileType: NoteFileType | null): PinnedItem {
+  return { id: buildCollabNoteId(fileId), title: basename(path).replace(/\.[^./]+$/, ""), type: fileType ?? "md" };
+}
+
+/** Right-click → Add to Favorites, for a shared file row. */
+function usePinMenu() {
+  const [menu, setMenu] = useState<{ item: PinnedItem; x: number; y: number } | null>(null);
+  return {
+    open: (e: React.MouseEvent, item: PinnedItem) => {
+      e.preventDefault();
+      setMenu({ item, x: e.clientX, y: e.clientY });
+    },
+    element: menu && <PinMenu item={menu.item} position={{ x: menu.x, y: menu.y }} onClose={() => setMenu(null)} />,
+  };
+}
 
 interface TreeNode {
   name: string;
@@ -76,8 +95,10 @@ function buildTree(folderPath: string, entries: FolderEntry[]): TreeNode[] {
 function FolderChildren({ nodes, depth }: { nodes: TreeNode[]; depth: number }) {
   const router = useRouter();
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const pinMenu = usePinMenu();
   return (
     <>
+      {pinMenu.element}
       {nodes.map((node) => {
         const isFolder = node.entry ? node.entry.is_folder : true;
         const key = node.entry?.id ?? `${depth}:${node.name}`;
@@ -101,6 +122,7 @@ function FolderChildren({ nodes, depth }: { nodes: TreeNode[]; depth: number }) 
             className={rowClass}
             style={{ paddingLeft: 20 + depth * 12 }}
             onClick={() => node.entry && router.push(routeFor(node.entry.file_type, buildCollabNoteId(node.entry.id)))}
+            onContextMenu={(e) => node.entry && pinMenu.open(e, pinFor(node.entry.id, node.entry.path, node.entry.file_type))}
           >
             <Icon size={14} className="text-graphite dark:text-graphiteDark shrink-0" />
             <span className="truncate text-ink dark:text-inkDark">{node.name}</span>
@@ -117,6 +139,7 @@ function SharedWithMeRow({ item }: { item: SharedWithMeItem }) {
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<FolderEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const pinMenu = usePinMenu();
   const owner = (
     <span title={`Shared by ${item.owner.display_name}`} className="shrink-0">
       <Avatar name={item.owner.display_name} avatarUrl={item.owner.avatar_url} color={colorFor(item.owner.user_id, item.owner.color)} size={16} />
@@ -131,12 +154,20 @@ function SharedWithMeRow({ item }: { item: SharedWithMeItem }) {
   if (!item.is_folder) {
     const Icon = item.file_type ? TYPE_ICON[item.file_type] : FileText;
     return (
-      <button className={rowClass} style={{ paddingLeft: 20 }} onClick={() => router.push(routeFor(item.file_type, buildCollabNoteId(item.resource_id)))}>
-        <Icon size={14} className="text-graphite dark:text-graphiteDark shrink-0" />
-        <span className="truncate flex-1 text-ink dark:text-inkDark">{basename(item.path)}</span>
-        {viewOnly}
-        {owner}
-      </button>
+      <>
+        <button
+          className={rowClass}
+          style={{ paddingLeft: 20 }}
+          onClick={() => router.push(routeFor(item.file_type, buildCollabNoteId(item.resource_id)))}
+          onContextMenu={(e) => pinMenu.open(e, pinFor(item.resource_id, item.path, item.file_type))}
+        >
+          <Icon size={14} className="text-graphite dark:text-graphiteDark shrink-0" />
+          <span className="truncate flex-1 text-ink dark:text-inkDark">{basename(item.path)}</span>
+          {viewOnly}
+          {owner}
+        </button>
+        {pinMenu.element}
+      </>
     );
   }
 

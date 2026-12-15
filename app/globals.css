@@ -208,3 +208,27 @@ html.dark .quote-speaker {
 .quote-speaker::before {
   content: "— ";
 }
+
+/* [[Note name]] links (rich notes; the markdown preview's links are <a>). */
+.zn-note-link {
+  color: #2563eb;
+  text-decoration: underline;
+  text-decoration-color: rgb(37 99 235 / 0.4);
+  cursor: pointer;
+}
+.dark .zn-note-link {
+  color: #60a5fa;
+  text-decoration-color: rgb(96 165 250 / 0.4);
+}
+/* A link to a note that doesn't exist (renamed, deleted) or can't be
+   opened from here: grey with a dashed underline, so it doesn't look
+   like it still works. */
+.zn-note-link.zn-note-link-missing,
+.dark .zn-note-link.zn-note-link-missing {
+  color: theme("colors.graphite");
+  text-decoration-style: dashed;
+  text-decoration-color: currentColor;
+}
+.dark .zn-note-link.zn-note-link-missing {
+  color: theme("colors.graphiteDark");
+}

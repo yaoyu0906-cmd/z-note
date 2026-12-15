@@ -6,19 +6,16 @@ import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
+import { useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
 import { buildCloudNoteId, parseCloudNoteId } from "@/lib/cloudNote";
-import { CloudNameTakenError, moveCloudEntry } from "@/lib/sync";
+import { CloudNameTakenError, moveCloudItem } from "@/lib/sync";
 import { isCollabNoteId } from "@/lib/collab/ids";
 import { fileNameProblem } from "@/lib/fileName";
 import { notifyCloudListChanged } from "@/lib/cloudListEvents";
-
-function dirname(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i === -1 ? "" : path.slice(0, i);
-}
+import { isRouteFor } from "@/lib/noteRoute";
 
 /** Moves the open-note bookkeeping (unsaved text, tab) to a note's new id. */
-function carryOver(oldId: string, newId: string, title: string) {
+export function carryOver(oldId: string, newId: string, title: string) {
   useDraftStore.setState((d) => {
     const drafts = { ...d.drafts };
     const savedContent = { ...d.savedContent };
@@ -32,6 +29,10 @@ function carryOver(oldId: string, newId: string, title: string) {
     }
     return { drafts, savedContent };
   });
+  // Recent and Favorites follow it too.
+  useWorkspaceStore.setState((s) => ({ recentNoteIds: s.recentNoteIds.map((id) => (id === oldId ? newId : id)) }));
+  const pinned = useCloudPinsStore.getState().known[oldId];
+  if (pinned) useCloudPinsStore.getState().rename(oldId, { ...pinned, id: newId, title });
   const wasDirty = useTabsStore.getState().tabs.find((t) => t.id === oldId)?.isDirty ?? false;
   useTabsStore.getState().renameTabId(oldId, newId, title);
   useTabsStore.getState().setDirty(newId, wasDirty);
@@ -51,18 +52,17 @@ export function useRenameNote() {
     async (noteId: string, updates: { title?: string; path?: string }): Promise<string | null> => {
       const follow = (newId: string) => {
         for (const base of ["/note", "/canvas"]) {
-          if (pathname === `${base}/${encodeURIComponent(noteId)}`) {
+          if (isRouteFor(pathname, base, noteId)) {
             router.replace(`${base}/${encodeURIComponent(newId)}`);
             return;
           }
         }
       };
 
-      if (updates.path) {
-        for (const part of updates.path.split("/")) {
-          const problem = fileNameProblem(part);
-          if (problem) return problem.startsWith("A name can't contain “/”") ? "Enter a name." : problem;
-        }
+      const parts = [...(updates.path ? updates.path.split("/") : []), ...(updates.title !== undefined ? [updates.title] : [])];
+      for (const part of parts) {
+        const problem = fileNameProblem(part);
+        if (problem) return problem;
       }
 
       if (isCollabNoteId(noteId)) return "Only the owner can rename a shared note.";
@@ -71,13 +71,12 @@ export function useRenameNote() {
       if (cloud) {
         const newPath = updates.path ?? cloud.path;
         if (newPath === cloud.path) return null;
-        if (dirname(newPath) !== dirname(cloud.path)) {
-          return "A cloud file can only be renamed here, not moved to another folder.";
-        }
         const userId = useAuthStore.getState().user?.id;
         if (!userId) return "Sign in to rename cloud files.";
         try {
-          await moveCloudEntry(userId, cloud.workspaceName, cloud.path, newPath, false);
+          // "folder/name" moves it, creating the folder if needed, the
+          // same as for a local file.
+          await moveCloudItem(userId, cloud.workspaceName, cloud.path, cloud.workspaceName, newPath, false);
         } catch (err) {
           if (err instanceof CloudNameTakenError) return err.message;
           console.error("Cloud rename failed.", err);

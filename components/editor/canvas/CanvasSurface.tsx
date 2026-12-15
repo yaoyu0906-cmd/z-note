@@ -629,9 +629,9 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
           ))}
       </defs>
 
-      {gridEnabled && <rect x={0} y={0} width="100%" height="100%" fill="url(#canvas-grid)" />}
+      {gridEnabled && <rect data-zn-ui x={0} y={0} width="100%" height="100%" fill="url(#canvas-grid)" />}
 
-      <g transform={`translate(${-camera.x * camera.zoom} ${-camera.y * camera.zoom}) scale(${camera.zoom})`}>
+      <g data-zn-world transform={`translate(${-camera.x * camera.zoom} ${-camera.y * camera.zoom}) scale(${camera.zoom})`}>
         {elements.map((el) => (
           <CanvasElementView
             key={el.id}
@@ -650,6 +650,7 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
         {/* Selection outline, drawn in the same world-space group so it tracks elements 1:1 */}
         {selectionBox && (
           <rect
+            data-zn-ui
             x={selectionBox.x - 4}
             y={selectionBox.y - 4}
             width={selectionBox.width + 8}
@@ -665,6 +666,7 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
 
         {lassoPoints && lassoPoints.length > 1 && (
           <polyline
+            data-zn-ui
             points={lassoPoints.map((p) => `${p.x},${p.y}`).join(" ")}
             fill="none"
             stroke="currentColor"
@@ -677,7 +679,7 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
       </g>
 
       {/* Resize handles are drawn in screen space (constant pixel size regardless of zoom) */}
-      <g>
+      <g data-zn-ui>
         {handles &&
           Object.entries(handles).map(([id, point]) => {
             const screen = { x: (point.x - camera.x) * camera.zoom, y: (point.y - camera.y) * camera.zoom };

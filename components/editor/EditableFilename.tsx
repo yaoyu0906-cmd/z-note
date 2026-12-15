@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Pencil } from "lucide-react";
 import type { NoteType } from "@/lib/types/note";
+import { fileNameProblem } from "@/lib/fileName";
 
 interface EditableFilenameProps {
   title: string;
@@ -22,9 +23,10 @@ const EXTENSION: Record<NoteType, string> = {
 };
 
 /** Strips a trailing recognized-or-not extension so the editable field
- *  only ever shows/accepts the folder+name portion of the path. */
+ *  only ever shows/accepts the folder+name portion of the path. A name
+ *  that starts with a dot (".notes") is a name, not an extension. */
 function stripExtension(path: string): string {
-  return path.replace(/\.[^./\\]+$/, "");
+  return path.replace(/([^/\\])\.[^./\\]+$/, "$1");
 }
 
 /**
@@ -52,7 +54,16 @@ export function EditableFilename({ path, type, onRename }: EditableFilenameProps
     // Whatever the person typed (including any extension-looking suffix),
     // the file always keeps its original type — only the name/folder can
     // change here. Empty or unchanged: nothing happens.
-    const cleanBase = stripExtension(pathValue.trim()).replace(/^\/+|\/+$/g, "");
+    // Each folder/name part is checked like any other name box, so an
+    // empty or reserved name says why instead of quietly snapping back.
+    const typed = pathValue.trim().replace(/^\/+|\/+$/g, "");
+    const problem = typed.split("/").map((part) => fileNameProblem(part)).find(Boolean);
+    if (problem) {
+      setPathValue(stripExtension(path));
+      if (typed !== stripExtension(path)) setError(problem);
+      return;
+    }
+    const cleanBase = stripExtension(typed);
     const newPath = `${cleanBase}${extension}`;
     if (!cleanBase || newPath === path) {
       setPathValue(stripExtension(path));

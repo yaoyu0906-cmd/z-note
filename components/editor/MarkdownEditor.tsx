@@ -8,6 +8,7 @@ import type { ThinkingLevel } from "@/lib/types/ai";
 import { EditableFilename } from "@/components/editor/EditableFilename";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useRenameNote } from "@/lib/useRenameNote";
+import { TextHistory } from "@/lib/textHistory";
 import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
 import { useAIEditorBridge, type AIApplyMode } from "@/lib/store/useAIEditorBridge";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
@@ -18,6 +19,7 @@ import { getTextareaSelectionRect } from "@/lib/editor/caretPosition";
 import { SCRATCH_PAD_NOTE_ID } from "@/lib/scratchPad";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
+import { useDraftFromOtherPane } from "@/lib/useDraftFromOtherPane";
 import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
 import { useCloudRealtime } from "@/lib/useCloudRealtime";
 import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
@@ -33,6 +35,11 @@ import { isCollabNoteId } from "@/lib/collab/ids";
 import { collabNotePermission } from "@/lib/collab/collabNote";
 import type { CollabSession } from "@/lib/collab/session";
 import type { Note } from "@/lib/types/note";
+import { linkAt, linkifyHtml, linkNamesIn, SCRATCH_PAD_LINK_HINT, typingLinkQuery } from "@/lib/noteLinks";
+import { BacklinksFooter, LinkMessage, useLinkSuggest, useMissingLinks, useOpenNoteLink } from "@/components/editor/NoteLinks";
+import { ExportPdfButton } from "@/components/editor/ExportPdfButton";
+import { printToPdf, visibleBackground } from "@/lib/exportPdf";
+import { OutlineButton, OutlinePanel, markdownHeadings, useOutlineOpen, type OutlineHeading } from "@/components/editor/OutlinePanel";
 
 /** Rendered-markdown styling, shared with the view-only link page. */
 export const MARKDOWN_PROSE_CLASSES =
@@ -104,6 +111,31 @@ export function MarkdownEditor({
 
   const { suggestion, request, clear } = useGhostText({ provider, apiKey, model });
 
+  // ---- Links between notes ([[Name]]) and the outline ---------------------
+  const { openLink, linkMessage, clearLinkMessage } = useOpenNoteLink(note);
+  const { updateLinkSuggest, closeLinkSuggest, handleLinkKey, linkPopup } = useLinkSuggest(note, (target) => {
+    // Replace the "[[query" just typed with the full link.
+    const el = textareaRef.current;
+    if (!el) return;
+    const cursor = el.selectionStart;
+    const before = contentRef.current.slice(0, cursor);
+    const query = typingLinkQuery(before);
+    if (query === null) return;
+    const start = cursor - query.length - 2;
+    const after = contentRef.current.slice(cursor);
+    const closing = after.startsWith("]]") ? "" : "]]";
+    const next = contentRef.current.slice(0, start) + `[[${target.title}${closing}` + after;
+    commitLocal(next);
+    const caret = start + target.title.length + 4;
+    requestAnimationFrame(() => {
+      el.focus();
+      el.selectionStart = el.selectionEnd = caret;
+    });
+  });
+  const [outlineOpen, setOutlineOpen] = useOutlineOpen();
+  const previewRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
   // The text in the textarea is always the source of truth. These refs let
   // the save callback read whatever is there *when a save starts* without
   // being re-registered on every keystroke (which used to churn the save
@@ -134,10 +166,17 @@ export function MarkdownEditor({
     });
   }
 
+  // Undo/redo of this person's own edits. The browser's own undo is wiped
+  // whenever the text is set from code (the other split pane, a
+  // collaborator, links renamed), so Z-Note keeps its own.
+  const historyRef = useRef<TextHistory | null>(null);
+  if (!historyRef.current) historyRef.current = new TextHistory();
+
   /** Every local edit goes through here: the textarea, Tab, accepting a
-   *  suggestion, inserting an AI result. */
-  function commitLocal(next: string) {
+   *  suggestion, inserting an AI result, undo and redo. */
+  function commitLocal(next: string, fromHistory = false) {
     const prev = contentRef.current;
+    if (!fromHistory) historyRef.current?.record(prev, next);
     contentRef.current = next;
     setContent(next);
     useDraftStore.getState().setDraft(note.id, next);
@@ -157,11 +196,43 @@ export function MarkdownEditor({
       const map = makeOffsetMapper(prev, next);
       pendingSelectionRef.current = { start: map(el.selectionStart), end: map(el.selectionEnd), dir: el.selectionDirection };
     }
+    historyRef.current?.mapThrough(prev, next);
     contentRef.current = next;
     setContent(next);
     useDraftStore.getState().setDraft(note.id, next);
     mapRemoteCursors(prev, next);
   }
+
+  /** Ctrl+Z / Ctrl+Y (and the browser's Undo/Redo menu items). */
+  function runHistory(kind: "undo" | "redo") {
+    const h = historyRef.current;
+    if (!h || readOnly) return;
+    const result = kind === "undo" ? h.undo(contentRef.current) : h.redo(contentRef.current);
+    if (!result) return;
+    pendingSelectionRef.current = { start: result.caret, end: result.caret, dir: "none" };
+    commitLocal(result.text, true);
+  }
+  const runHistoryRef = useRef(runHistory);
+  runHistoryRef.current = runHistory;
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const onBeforeInput = (e: InputEvent) => {
+      if (e.inputType !== "historyUndo" && e.inputType !== "historyRedo") return;
+      e.preventDefault();
+      runHistoryRef.current(e.inputType === "historyUndo" ? "undo" : "redo");
+    };
+    el.addEventListener("beforeinput", onBeforeInput);
+    return () => el.removeEventListener("beforeinput", onBeforeInput);
+  });
+
+  // The same note open in the other split pane: take its edits in (the
+  // cursor stays on the same text). A shared note with a live session is
+  // already kept in step by that session.
+  useDraftFromOtherPane(note.id, (draft) => {
+    if (sessionRef.current || draft === contentRef.current) return;
+    applyExternal(draft);
+  });
 
   useLayoutEffect(() => {
     const sel = pendingSelectionRef.current;
@@ -210,6 +281,7 @@ export function MarkdownEditor({
   // never fires while there are unsaved local edits, so this can only run
   // when the editor holds nothing the person hasn't saved.
   const applyRemote = (remote: string) => {
+    historyRef.current?.clear();
     setContent(remote);
     contentRef.current = remote;
     lastSavedRef.current = remote;
@@ -244,6 +316,7 @@ export function MarkdownEditor({
           setContentReady(true);
           return;
         }
+        historyRef.current?.clear();
         setContent(text);
         contentRef.current = text;
         useDraftStore.getState().markSaved(note.id, text);
@@ -273,7 +346,7 @@ export function MarkdownEditor({
   // tab, this session) goes through the exact same writeFile(handle, ...)
   // path every other note already uses.
   useEffect(() => {
-    registerSave(note.id, async () => {
+    const unregister = registerSave(note.id, async () => {
       const snapshot = contentRef.current;
       const live = sessionRef.current;
       if (live) {
@@ -330,7 +403,7 @@ export function MarkdownEditor({
       // was marked for sync.
       if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, snapshot);
     });
-    return () => registerSave(note.id, null);
+    return unregister;
   }, [handle, note.id, note.title, note.workspaceId, note.path, note.type, registerSave, setNoteContent, registerFileHandle]);
 
   // Applies a quick action's result to the live text — the one place both
@@ -404,6 +477,12 @@ export function MarkdownEditor({
 
     const cursor = e.target.selectionStart;
     const textBeforeCursor = next.slice(0, cursor);
+    const linkQuery = typingLinkQuery(textBeforeCursor);
+    if (linkQuery !== null) {
+      updateLinkSuggest(linkQuery, getTextareaSelectionRect(e.target, cursor, cursor));
+      return; // no AI suggestion while picking a note
+    }
+    closeLinkSuggest();
     request(textBeforeCursor);
   }
 
@@ -429,6 +508,15 @@ export function MarkdownEditor({
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (handleLinkKey(e)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === "z" || key === "y") {
+        e.preventDefault();
+        runHistory(key === "y" || e.shiftKey ? "redo" : "undo");
+        return;
+      }
+    }
     if (e.key === "Tab") {
       e.preventDefault();
       if (readOnly) return;
@@ -452,6 +540,65 @@ export function MarkdownEditor({
     setSelectionRect(null); // avoid a stale-positioned toolbar while scrolling
   }
 
+  /** A click in the empty space below the last line puts the cursor at
+   *  the very end, like a code editor. (A plain text box would put it on
+   *  the last line at the clicked x position, which in a narrow split pane
+   *  lands in the middle of a word.) */
+  function handleTextMouseDown(e: React.MouseEvent<HTMLTextAreaElement>) {
+    if (e.button !== 0 || e.shiftKey || e.detail > 1) return;
+    const el = e.currentTarget;
+    const style = getComputedStyle(el);
+    let contentHeight = el.scrollHeight;
+    if (contentHeight <= el.clientHeight) {
+      // Shorter than the box: measure the text's own height.
+      const height = el.style.height;
+      el.style.height = "0px";
+      contentHeight = el.scrollHeight;
+      el.style.height = height;
+    }
+    const textBottom = contentHeight - parseFloat(style.paddingBottom || "0");
+    const clickY = e.clientY - el.getBoundingClientRect().top + el.scrollTop;
+    if (clickY <= textBottom) return;
+    e.preventDefault();
+    const end = el.value.length;
+    el.focus();
+    el.setSelectionRange(end, end);
+  }
+
+  /** Ctrl/Cmd+click on a [[link]] in the text opens it. */
+  function handleTextClick(e: React.MouseEvent<HTMLTextAreaElement>) {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const name = linkAt(contentRef.current, e.currentTarget.selectionStart);
+    if (name) {
+      e.preventDefault();
+      void openLink(name);
+    }
+  }
+
+  /** A click on a link in the preview. */
+  function handlePreviewClick(e: React.MouseEvent<HTMLDivElement>) {
+    const link = (e.target as HTMLElement).closest<HTMLElement>("a[data-zn-note]");
+    if (!link) return;
+    e.preventDefault();
+    void openLink(link.dataset.znNote ?? "");
+  }
+
+  function jumpToHeading(h: OutlineHeading, index: number) {
+    if (mode === "preview") {
+      const el = previewRef.current?.querySelectorAll("h1, h2, h3, h4, h5, h6")[index];
+      el?.scrollIntoView({ block: "start", behavior: "smooth" });
+      return;
+    }
+    const el = textareaRef.current;
+    if (!el) return;
+    const lines = contentRef.current.split("\n");
+    const offset = lines.slice(0, h.at).reduce((n, l) => n + l.length + 1, 0);
+    el.focus();
+    el.setSelectionRange(offset, offset);
+    el.scrollTop = Math.max(0, h.at * 24 - 48);
+    syncGutterScroll();
+  }
+
   useLayoutEffect(() => {
     if (cursorsOverlayRef.current && textareaRef.current) {
       cursorsOverlayRef.current.scrollTop = textareaRef.current.scrollTop;
@@ -463,9 +610,28 @@ export function MarkdownEditor({
   // Sanitized: shared notes are written by other people, and raw HTML in
   // markdown must never run as script in this page.
   const previewHtml = useMarkdownHtml(content);
+  // [[Name]] becomes a clickable link (after sanitizing).
+  const linkNames = useMemo(() => linkNamesIn(content), [content]);
+  const missingLinks = useMissingLinks(note, linkNames);
+  const isScratchPad = note.id === SCRATCH_PAD_NOTE_ID;
+  const linkedHtml = useMemo(
+    () => linkifyHtml(previewHtml, missingLinks, isScratchPad ? () => SCRATCH_PAD_LINK_HINT : undefined),
+    [previewHtml, missingLinks, isScratchPad]
+  );
+  const headings = useMemo(() => (isMarkdown ? markdownHeadings(content) : []), [isMarkdown, content]);
+
+  // The PDF is the Preview, whichever view is showing: same fonts,
+  // colors and theme background.
+  const exportPdf = () =>
+    printToPdf({
+      title: note.title,
+      bodyHtml: `<div class="${MARKDOWN_PROSE_CLASSES}">${linkedHtml}</div>`,
+      background: visibleBackground(rootRef.current),
+      page: "document",
+    });
 
   return (
-    <div className="flex h-full flex-col border border-line dark:border-lineDark rounded-md overflow-hidden">
+    <div ref={rootRef} className="flex h-full flex-col border border-line dark:border-lineDark rounded-md overflow-hidden">
       <div className="flex items-center justify-between border-b border-line dark:border-lineDark bg-white dark:bg-surfaceDark px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
           <EditableFilename
@@ -504,14 +670,18 @@ export function MarkdownEditor({
           >
             Preview
           </button>
+          {isMarkdown && <OutlineButton open={outlineOpen} onToggle={() => setOutlineOpen(!outlineOpen)} />}
+          <ExportPdfButton run={exportPdf} />
           <div className="w-px h-5 bg-line dark:bg-lineDark mx-0.5" />
           <PresenceBar session={session} />
           <ShareButton target={{ kind: "note", note }} />
         </div>
       </div>
       <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
+      <LinkMessage message={linkMessage} onClose={clearLinkMessage} />
 
-      <div className="relative flex-1 min-h-0">
+      <div className="flex flex-1 min-h-0">
+      <div className="relative flex-1 min-h-0 min-w-0">
         {mode === "code" ? (
           <>
             <div className="flex h-full">
@@ -544,12 +714,20 @@ export function MarkdownEditor({
                   value={content}
                   onChange={handleChange}
                   onKeyDown={handleKeyDown}
-                  onScroll={syncGutterScroll}
+                  onScroll={() => {
+                    syncGutterScroll();
+                    closeLinkSuggest();
+                  }}
                   onSelect={handleSelect}
+                  onMouseDown={handleTextMouseDown}
+                  onClick={handleTextClick}
                   // Not editable until the file has loaded: typing into the
                   // still-empty box would be saved over the real file.
                   readOnly={readOnly || !contentReady}
-                  onBlur={() => setTimeout(updateSelectionToolbar, 0)}
+                  onBlur={() => {
+                    setTimeout(updateSelectionToolbar, 0);
+                    closeLinkSuggest();
+                  }}
                   spellCheck={false}
                   wrap={isMarkdown ? "off" : undefined}
                   style={isMarkdown ? { scrollbarGutter: "stable" } : undefined}
@@ -586,11 +764,19 @@ export function MarkdownEditor({
           </>
         ) : (
           <div
+            ref={previewRef}
+            onClick={handlePreviewClick}
             className={MARKDOWN_PROSE_CLASSES}
-            dangerouslySetInnerHTML={{ __html: previewHtml }}
+            dangerouslySetInnerHTML={{ __html: linkedHtml }}
           />
         )}
       </div>
+      {isMarkdown && outlineOpen && (
+        <OutlinePanel headings={headings} onJump={jumpToHeading} onClose={() => setOutlineOpen(false)} />
+      )}
+      </div>
+      {linkPopup}
+      <BacklinksFooter note={note} />
     </div>
   );
 }

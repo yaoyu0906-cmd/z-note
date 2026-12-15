@@ -1,5 +1,6 @@
 "use client";
 
+import { useFitOnScreen } from "@/lib/useFitOnScreen";
 import { useEffect, useRef, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { FilePlus, FolderPlus, FolderInput, Trash2, Star, Cloud, CloudOff, UserPlus, Pencil, Check, X as XIcon } from "lucide-react";
@@ -11,6 +12,7 @@ import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
 import { MoveDestinationList } from "@/components/workspace/MoveDestinationList";
 import { SyncDeleteDialog } from "@/components/workspace/SyncDeleteDialog";
 import { fileNameProblem } from "@/lib/fileName";
+import { isRouteFor } from "@/lib/noteRoute";
 
 interface FolderContextMenuProps {
   workspaceId: string;
@@ -53,6 +55,7 @@ export function FolderContextMenu({
   const [renameError, setRenameError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const fitStyle = useFitOnScreen(menuRef, position);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -74,7 +77,7 @@ export function FolderContextMenu({
     // to its new id/URL after the move (renameTabId already updated the
     // active tab in place by the time this resolves).
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-    const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
+    const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
     const wasSynced = synced;
     const newPath = await moveFolder({ workspaceId, path }, targetWorkspaceId, targetFolderPath);
     if (wasSynced && newPath) resyncAfterMove(workspaceId, path, targetWorkspaceId, newPath, true);
@@ -92,7 +95,7 @@ export function FolderContextMenu({
    *  a synced folder's cloud copy is renamed in place, keeping its shares. */
   async function commitRename() {
     const trimmed = renameValue.trim();
-    if (!trimmed || trimmed === name) {
+    if (trimmed === name) {
       setRenaming(false);
       return;
     }
@@ -104,7 +107,7 @@ export function FolderContextMenu({
     setRenaming(false);
     setBusy(true);
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-    const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
+    const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
     const wasSynced = synced;
     const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
     try {
@@ -136,7 +139,7 @@ export function FolderContextMenu({
       return;
     }
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-    const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
+    const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
     await deleteFolder(workspaceId, path);
     if (wasActiveRoute) router.push("/");
     onClose();
@@ -149,7 +152,7 @@ export function FolderContextMenu({
     }
     if (target === "local" || target === "both") {
       const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-      const wasActiveRoute = activeIdBefore && pathname === `${routeBase}/${encodeURIComponent(activeIdBefore)}`;
+      const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
       await deleteFolder(workspaceId, path);
       if (wasActiveRoute) router.push("/");
     }
@@ -159,7 +162,7 @@ export function FolderContextMenu({
   return (
     <div
       ref={menuRef}
-      style={{ top: position.y, left: position.x }}
+      style={fitStyle}
       className="fixed z-50 w-56 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5"
     >
       <p className="px-3 pb-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark truncate">
@@ -294,6 +297,11 @@ export function FolderContextMenu({
           <Trash2 size={14} className="shrink-0" />
           {confirmingDelete ? "Click again to delete folder" : "Delete folder"}
         </button>
+        {confirmingDelete && (
+          <p className="px-3 pb-1.5 text-xs text-graphite dark:text-graphiteDark">
+            You can restore it from the Trash for 30 days.
+          </p>
+        )}
       </div>
 
       <SyncDeleteDialog

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Cloud, CloudOff, Download, LogIn, LogOut, ImageUp } from "lucide-react";
+import { useSignOut } from "@/lib/useSignOut";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { useSettingsSyncStore } from "@/lib/settingsSync";
@@ -17,7 +18,7 @@ export function AccountSettings() {
   const router = useRouter();
   const status = useAuthStore((s) => s.status);
   const user = useAuthStore((s) => s.user);
-  const signOut = useAuthStore((s) => s.signOut);
+  const signOut = useSignOut();
   const uploadAvatar = useAuthStore((s) => s.uploadAvatar);
   const settingsSyncEnabled = useSettingsSyncStore((s) => s.enabled);
   const settingsSyncStatus = useSettingsSyncStore((s) => s.status);

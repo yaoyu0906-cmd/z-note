@@ -1,5 +1,6 @@
 "use client";
 
+import { useFitOnScreen } from "@/lib/useFitOnScreen";
 import { useEffect, useRef } from "react";
 import { Copy, ClipboardPaste, Trash2, BringToFront, SendToBack, ChevronUp, ChevronDown } from "lucide-react";
 
@@ -29,6 +30,7 @@ export function CanvasContextMenu({
   onPaste,
 }: CanvasContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const fitStyle = useFitOnScreen(ref, position);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -51,7 +53,7 @@ export function CanvasContextMenu({
   return (
     <div
       ref={ref}
-      style={{ top: position.y, left: position.x }}
+      style={fitStyle}
       className="fixed z-50 w-48 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5"
     >
       {hasSelection ? (
