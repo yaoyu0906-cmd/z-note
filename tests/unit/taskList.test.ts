@@ -79,3 +79,10 @@ test("taskListHtml leaves other inputs and text alone", () => {
   assert.equal(taskListHtml('<p>type="checkbox"</p>', true), '<p>type="checkbox"</p>');
   assert.equal(taskListHtml('<input type="text" disabled="">', true), '<input type="text" disabled="">');
 });
+
+test("taskListHtml keeps a numbered list's starting number", () => {
+  const out = taskListHtml(md("3. c\n4. d\n"), true);
+  assert.ok(out.includes('<ol start="3" style="counter-reset: zn-ol 2">'), out);
+  // A list that starts at 1 needs nothing extra.
+  assert.ok(!taskListHtml(md("1. a\n2. b\n"), true).includes("counter-reset"));
+});

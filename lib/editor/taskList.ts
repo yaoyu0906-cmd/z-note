@@ -57,6 +57,7 @@ const BLOCK_EDGE_RE = /<\/?(?:ul|ol|li|p|div|blockquote|pre|table|h[1-6]|hr)\b/i
  *  - the item's own text is wrapped in `<span class="zn-task-text">`, so a
  *    ticked item strikes through only its text, never its sub-items (a
  *    strikethrough on the whole item can't be undone by a child);
+ *  - a numbered list that starts above 1 keeps that number (CSS counters);
  *  - with `clickable`, the renderer's `disabled` boxes (the browser
  *    swallows clicks on those) become boxes marked `data-zn-task`, whose
  *    clicks the editor turns into text edits. Read-only views and the PDF
@@ -83,5 +84,11 @@ export function taskListHtml(html: string, clickable: boolean): string {
     pos = textEnd;
     INPUT_RE.lastIndex = textEnd;
   }
-  return out + html.slice(pos);
+  // List numbers are drawn by CSS counters (so they sit in the same column
+  // as the boxes and bullet dots); a list that doesn't start at 1 carries
+  // its starting number over to the counter.
+  return (out + html.slice(pos)).replace(
+    /<ol start="(\d+)">/g,
+    (_m, n: string) => `<ol start="${n}" style="counter-reset: zn-ol ${Number(n) - 1}">`
+  );
 }

@@ -274,6 +274,30 @@ html.dark .quote-speaker {
   position: relative;
   top: var(--zn-mark-lift);
 }
+/* Numbers are drawn the same way: a box as wide as the to-do box, in the
+   same spot, with the number centred in it. So a number, a dot and a box
+   share one centre line, and the text after each starts in one column.
+   Numbers sit on the text's baseline. */
+.zn-md ol {
+  list-style: none;
+  counter-reset: zn-ol;
+}
+.zn-md ol > li {
+  counter-increment: zn-ol;
+}
+.zn-md ol > li:not(:has(> p:first-child, > .zn-task-box))::before,
+.zn-md ol > li > p:first-child:not(:has(> .zn-task-box))::before {
+  content: counter(zn-ol) ".";
+  display: inline-flex;
+  /* "safe": a number too wide to centre (10. and up) starts at the
+     column's left edge instead of poking past the paragraph edge. */
+  justify-content: safe center;
+  width: 1.05em;
+  margin: 0 calc(var(--zn-mark-c) - 0.525em) 0 calc(-1 * (var(--zn-mark-c) + 0.525em));
+  color: var(--tw-prose-counters);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 /* A paragraph that introduces a list sits close to it. */
 .zn-md p:has(+ ul, + ol) {
   margin-bottom: 0.5em;
