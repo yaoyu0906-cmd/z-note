@@ -80,9 +80,41 @@ test("taskListHtml leaves other inputs and text alone", () => {
   assert.equal(taskListHtml('<input type="text" disabled="">', true), '<input type="text" disabled="">');
 });
 
-test("taskListHtml keeps a numbered list's starting number", () => {
-  const out = taskListHtml(md("3. c\n4. d\n"), true);
-  assert.ok(out.includes('<ol start="3" style="counter-reset: zn-ol 2">'), out);
-  // A list that starts at 1 needs nothing extra.
-  assert.ok(!taskListHtml(md("1. a\n2. b\n"), true).includes("counter-reset"));
+const nums = (out: string) => [...out.matchAll(/--zn-n: '([^']*)'/g)].map((m) => m[1]);
+
+test("taskListHtml numbers a list 1, 2, 3 when no source is given", () => {
+  const src = "1. a\n2. b\n3. c\n";
+  assert.deepEqual(nums(taskListHtml(md(src), true)), ["1.", "2.", "3."]);
+});
+
+test("taskListHtml keeps a list's starting number", () => {
+  const src = "3. c\n4. d\n";
+  assert.deepEqual(nums(taskListHtml(md(src), true, src)), ["3.", "4."]);
+  assert.deepEqual(nums(taskListHtml(md(src), true)), ["3.", "4."]);
+});
+
+test("taskListHtml shows the numbers as typed, skips included", () => {
+  const src = "1. take out the trash\n2. skipping next\n4. skipped\n5. yeah bro\n7. uhhh\n";
+  assert.deepEqual(nums(taskListHtml(md(src), true, src)), ["1.", "2.", "4.", "5.", "7."]);
+});
+
+test("taskListHtml numbers nested and quoted lists, leaves bullets alone", () => {
+  const src = "- x\n  1. a\n  3. b\n\n5. p\n   - y\n   9. q\n\n> 2. r\n> 4. s\n\n```\n7. code\n```\n";
+  const out = taskListHtml(md(src), true, src);
+  assert.deepEqual(nums(out), ["1.", "3.", "5.", "9.", "2.", "4."]);
+  assert.equal((out.match(/--zn-n:/g) ?? []).length, 6, "bullet items get no number");
+});
+
+test("taskListHtml tells each numbered list how many digits its biggest number has", () => {
+  const src = "9998. a\n9999. b\n10000. c\n";
+  const out = taskListHtml(md(src), true, src);
+  assert.deepEqual(nums(out), ["9998.", "9999.", "10000."]);
+  assert.ok(out.includes('<ol start="9998" class="zn-ol-wide" style="--zn-num-d: 5">'), out);
+  assert.ok(!taskListHtml(md("10. a\n11. b\n"), true, "10. a\n11. b\n").includes("zn-ol-wide"), "up to 99 keeps the normal column");
+  assert.ok(taskListHtml(md("1. a\n"), true, "1. a\n").includes('style="--zn-num-d: 1"'));
+});
+
+test("taskListHtml falls back to counting when the source doesn't match", () => {
+  const out = taskListHtml(md("4. a\n5. b\n"), true, "something else entirely");
+  assert.deepEqual(nums(out), ["4.", "5."]);
 });

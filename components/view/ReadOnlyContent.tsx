@@ -39,7 +39,7 @@ export function ReadOnlyContent({ fileType, content }: { fileType: NoteFileType;
 
 function MarkdownView({ content }: { content: string }) {
   const html = useMarkdownHtml(content);
-  const shown = useMemo(() => taskListHtml(html, false), [html]);
+  const shown = useMemo(() => taskListHtml(html, false, content), [html, content]);
   return <div className={MARKDOWN_PROSE_CLASSES} dangerouslySetInnerHTML={{ __html: shown }} />;
 }
 

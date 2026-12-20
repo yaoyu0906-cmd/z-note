@@ -1,3 +1,4 @@
+import { marked, type Token, type Tokens } from "marked";
 /**
  * Markdown task lists ("- [ ] milk", "- [x] eggs"), so a box ticked in the
  * preview can flip the matching "[ ]" / "[x]" in the text.
@@ -57,14 +58,17 @@ const BLOCK_EDGE_RE = /<\/?(?:ul|ol|li|p|div|blockquote|pre|table|h[1-6]|hr)\b/i
  *  - the item's own text is wrapped in `<span class="zn-task-text">`, so a
  *    ticked item strikes through only its text, never its sub-items (a
  *    strikethrough on the whole item can't be undone by a child);
- *  - a numbered list that starts above 1 keeps that number (CSS counters);
+ *  - every numbered item carries its number (`--zn-n`), as typed in
+ *    `source` when given (so "1. 2. 4." shows 4, not 3), and every
+ *    numbered list how many digits its biggest number has (`--zn-num-d`),
+ *    so CSS can draw numbers in the box column and widen it when needed;
  *  - with `clickable`, the renderer's `disabled` boxes (the browser
  *    swallows clicks on those) become boxes marked `data-zn-task`, whose
  *    clicks the editor turns into text edits. Read-only views and the PDF
  *    keep them disabled.
  * Runs on already-sanitized HTML and only adds markup it builds itself.
  */
-export function taskListHtml(html: string, clickable: boolean): string {
+export function taskListHtml(html: string, clickable: boolean, source?: string): string {
   let out = "";
   let pos = 0;
   INPUT_RE.lastIndex = 0;
@@ -84,11 +88,102 @@ export function taskListHtml(html: string, clickable: boolean): string {
     pos = textEnd;
     INPUT_RE.lastIndex = textEnd;
   }
-  // List numbers are drawn by CSS counters (so they sit in the same column
-  // as the boxes and bullet dots); a list that doesn't start at 1 carries
-  // its starting number over to the counter.
-  return (out + html.slice(pos)).replace(
-    /<ol start="(\d+)">/g,
-    (_m, n: string) => `<ol start="${n}" style="counter-reset: zn-ol ${Number(n) - 1}">`
-  );
+  return numberLists(out + html.slice(pos), source);
+}
+
+/** Item numbers of every numbered list in `source`, in the order the lists
+ *  open in the rendered HTML (a list before the lists nested inside it). */
+function typedListNumbers(source: string): number[][] {
+  const lists: number[][] = [];
+  const walk = (tokens: Token[] | undefined) => {
+    for (const t of tokens ?? []) {
+      if (t.type === "list") {
+        const list = t as Tokens.List;
+        if (list.ordered) {
+          lists.push(list.items.map((it) => Number(/^\s*(\d+)/.exec(it.raw)?.[1] ?? NaN)));
+        }
+        for (const it of list.items) walk(it.tokens);
+      } else if ("tokens" in t && Array.isArray(t.tokens) && t.type !== "paragraph") {
+        walk(t.tokens as Token[]);
+      }
+    }
+  };
+  try {
+    walk(marked.lexer(source));
+  } catch {
+    return [];
+  }
+  return lists;
+}
+
+const LIST_TAG_RE = /<(\/?)(ol|ul|li)\b([^>]*)>/gi;
+
+/** Adds `--zn-n` to numbered items and `--zn-num-d` to numbered lists. */
+function numberLists(html: string, source?: string): string {
+  // Pass 1: how many items each numbered list has, in opening order.
+  const counts: number[] = [];
+  const open: (number | null)[] = []; // index into counts for <ol>, null for <ul>
+  for (const m of html.matchAll(LIST_TAG_RE)) {
+    const [, close, tag] = m;
+    const t = tag.toLowerCase();
+    if (t === "li") {
+      const top = open[open.length - 1];
+      if (!close && top != null) counts[top]++;
+    } else if (close) {
+      open.pop();
+    } else if (t === "ol") {
+      counts.push(0);
+      open.push(counts.length - 1);
+    } else {
+      open.push(null);
+    }
+  }
+  if (counts.length === 0) return html;
+  const fromSource = source ? typedListNumbers(source) : [];
+  // Only trust the typed numbers when they describe the same lists.
+  const typed = fromSource.length === counts.length ? fromSource : [];
+
+  // Pass 2: write the numbers.
+  type Frame = { kind: "ol"; at: number; attrs: string; nums: number[]; i: number; digits: number } | { kind: "ul" };
+  const out: string[] = [];
+  const stack: Frame[] = [];
+  let olIndex = 0;
+  let last = 0;
+  for (const m of html.matchAll(LIST_TAG_RE)) {
+    const [whole, close, tag, attrs] = m;
+    out.push(html.slice(last, m.index));
+    last = m.index! + whole.length;
+    const t = tag.toLowerCase();
+    if (t === "ol" && !close) {
+      const k = olIndex++;
+      const start = Number(/\bstart="(\d+)"/.exec(attrs)?.[1] ?? 1);
+      const mine = typed[k];
+      const nums =
+        mine && mine.length === counts[k] && mine.every(Number.isFinite)
+          ? mine
+          : Array.from({ length: counts[k] }, (_, j) => start + j);
+      stack.push({ kind: "ol", at: out.length, attrs, nums, i: 0, digits: 1 });
+      out.push(""); // filled in at </ol>, once the widest number is known
+    } else if (t === "ul" && !close) {
+      stack.push({ kind: "ul" });
+      out.push(whole);
+    } else if (t === "li" && !close) {
+      const top = stack[stack.length - 1];
+      if (top?.kind === "ol") {
+        const n = top.nums[top.i++] ?? top.i;
+        top.digits = Math.max(top.digits, String(n).length);
+        out.push(`<li${attrs} style="--zn-n: '${n}.'">`);
+      } else {
+        out.push(whole);
+      }
+    } else {
+      if (t !== "li") {
+        const frame = stack.pop();
+        if (frame?.kind === "ol") out[frame.at] = `<ol${frame.attrs}${frame.digits >= 3 ? ' class="zn-ol-wide"' : ""} style="--zn-num-d: ${frame.digits}">`;
+      }
+      out.push(whole);
+    }
+  }
+  out.push(html.slice(last));
+  return out.join("");
 }

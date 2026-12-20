@@ -281,22 +281,49 @@ html.dark .quote-speaker {
 .zn-md ol {
   list-style: none;
   counter-reset: zn-ol;
+  --zn-ol-box: 1.05em; /* the to-do box's width */
+  --zn-ol-pad: calc(var(--zn-mark-c) + 0.525em);
+  padding-inline-start: var(--zn-ol-pad);
+}
+/* Wide numbers grow right: a list whose biggest number has 3+ digits
+   (taskListHtml marks it zn-ol-wide and puts the digit count in
+   --zn-num-d) gets a number column as wide as that number (Inter's digits
+   are 1ch, the dot ~0.4ch), starting at the paragraph edge, with the
+   numbers right-aligned so the dots line up; its text moves right. */
+.zn-md ol.zn-ol-wide {
+  --zn-ol-box: calc((var(--zn-num-d) + 0.4) * 1ch);
+  --zn-ol-pad: calc(var(--zn-ol-box) + 0.35em);
 }
 .zn-md ol > li {
   counter-increment: zn-ol;
 }
 .zn-md ol > li:not(:has(> p:first-child, > .zn-task-box))::before,
 .zn-md ol > li > p:first-child:not(:has(> .zn-task-box))::before {
-  content: counter(zn-ol) ".";
+  /* The number as typed (taskListHtml puts it in --zn-n); counting is the
+     fallback for HTML that didn't pass through it. */
+  content: var(--zn-n, counter(zn-ol) ".");
   display: inline-flex;
-  /* "safe": a number too wide to centre (10. and up) starts at the
-     column's left edge instead of poking past the paragraph edge. */
+  /* "safe": a number too wide to centre starts at the column's left edge
+     instead of poking past the paragraph edge. */
   justify-content: safe center;
-  width: 1.05em;
-  margin: 0 calc(var(--zn-mark-c) - 0.525em) 0 calc(-1 * (var(--zn-mark-c) + 0.525em));
+  width: var(--zn-ol-box);
+  margin: 0 calc(var(--zn-ol-pad) - var(--zn-ol-box)) 0 calc(-1 * var(--zn-ol-pad));
   color: var(--tw-prose-counters);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.zn-md ol.zn-ol-wide > li:not(:has(> p:first-child, > .zn-task-box))::before,
+.zn-md ol.zn-ol-wide > li > p:first-child:not(:has(> .zn-task-box))::before {
+  justify-content: safe flex-end;
+}
+/* Rich-text notes use the browser's own list numbers, which grow left and
+   lose their first digit past 9999. Those lists move right by one digit per
+   extra digit instead, so the numbers grow right. */
+.prose ol:not(.zn-md ol):has(> li:nth-child(10000)) > li {
+  margin-inline-start: 1ch;
+}
+.prose ol:not(.zn-md ol):has(> li:nth-child(100000)) > li {
+  margin-inline-start: 2ch;
 }
 /* A paragraph that introduces a list sits close to it. */
 .zn-md p:has(+ ul, + ol) {

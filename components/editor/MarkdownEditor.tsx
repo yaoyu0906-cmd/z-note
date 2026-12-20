@@ -673,7 +673,7 @@ export function MarkdownEditor({
   );
   // On screen, to-do boxes can be ticked unless the note is read-only (the
   // PDF export keeps the plain, disabled boxes).
-  const previewScreenHtml = useMemo(() => taskListHtml(linkedHtml, !readOnly), [linkedHtml, readOnly]);
+  const previewScreenHtml = useMemo(() => taskListHtml(linkedHtml, !readOnly, content), [linkedHtml, readOnly, content]);
   const pendingTaskFocusRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     const index = pendingTaskFocusRef.current;
@@ -688,7 +688,7 @@ export function MarkdownEditor({
   const exportPdf = () =>
     printToPdf({
       title: note.title,
-      bodyHtml: `<div class="${MARKDOWN_PROSE_CLASSES}">${taskListHtml(linkedHtml, false)}</div>`,
+      bodyHtml: `<div class="${MARKDOWN_PROSE_CLASSES}">${taskListHtml(linkedHtml, false, content)}</div>`,
       background: visibleBackground(rootRef.current),
       page: "document",
     });
