@@ -1,18 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { useParams } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
-import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
 import { NoteEditorRouter } from "@/components/editor/NoteEditorRouter";
 import { SCRATCH_PAD_NOTE_ID, SCRATCH_PAD_TITLE } from "@/lib/scratchPad";
-import { isCloudNoteId, loadCloudNote } from "@/lib/cloudNote";
-import { isCollabNoteId, parseCollabNoteId, titleFromPath } from "@/lib/collab/ids";
-import { loadCollabNote } from "@/lib/collab/collabNote";
-import { collabApi } from "@/lib/collab/api";
-import { useCollabStore } from "@/lib/store/useCollabStore";
+import { isCloudNoteId } from "@/lib/cloudNote";
+import { isCollabNoteId } from "@/lib/collab/ids";
+import { useRemoteNote } from "@/lib/useRemoteNote";
 import type { Note } from "@/lib/types/note";
 import { MissingNoteMessage, safeDecode, useMissingNote } from "@/lib/useMissingNote";
 
@@ -53,69 +50,11 @@ export default function NotePage() {
 
   // Cloud-only notes (synced but with no local copy on this device —
   // either never downloaded, or this browser can't use File System
-  // Access at all, e.g. Safari/iOS) need an async fetch before there's a
-  // Note to render, unlike the local/draft cases which resolve
-  // synchronously above.
-  const [cloudNote, setCloudNote] = useState<Note | null>(null);
-  const [cloudLoading, setCloudLoading] = useState(isCloudOnly);
-  const [cloudMissing, setCloudMissing] = useState(false);
-  const [remoteError, setRemoteError] = useState<string | null>(null);
-  // Cloud and shared notes can only be fetched once sign-in has loaded.
-  // Fetching earlier (right after a page reload) found "no user" and
-  // reported the file as unavailable for good.
-  const authStatus = useAuthStore((s) => s.status);
-
-  useEffect(() => {
-    if (!isCloudOnly || localNote) return;
-    if (authStatus === "loading") return;
-    let cancelled = false;
-    setCloudLoading(true);
-    setCloudMissing(false);
-    setRemoteError(null);
-    const load = isSharedWithMe
-      ? loadCollabNote(decodedId).then((r) => {
-          if ("note" in r) return r.note;
-          setRemoteError(r.error);
-          return null;
-        })
-      : loadCloudNote(decodedId);
-    load.then((note) => {
-      if (cancelled) return;
-      setCloudNote(note);
-      setCloudMissing(!note);
-      setCloudLoading(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [decodedId, isCloudOnly, localNote, authStatus]);
-
+  // Access at all, e.g. Safari/iOS) and shared notes need an async fetch
+  // before there's a Note to render (lib/useRemoteNote.ts).
+  const remote = useRemoteNote(decodedId, localNote);
   const missing = useMissingNote(decodedId, isCloudOnly || !!localNote);
-  const note = isCloudOnly ? localNote ?? cloudNote : localNote ?? null;
-
-  // A note shared with you: when the owner renames or moves it (or its
-  // shared folder), pick up the new name without a reload. accessTick
-  // bumps whenever one of your shares changes.
-  const accessTick = useCollabStore((s) => s.accessTick);
-  useEffect(() => {
-    const fileId = isSharedWithMe ? parseCollabNoteId(decodedId) : null;
-    if (!fileId || !cloudNote || accessTick === 0) return;
-    let cancelled = false;
-    collabApi
-      .state(fileId)
-      .then((state) => {
-        if (cancelled || !state.path || state.path === cloudNote.path) return;
-        const title = titleFromPath(state.path);
-        setCloudNote({ ...cloudNote, path: state.path, title });
-        useTabsStore.getState().renameTabId(cloudNote.id, cloudNote.id, title);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessTick]);
+  const note = remote.note;
 
   useEffect(() => {
     if (!note) return;
@@ -129,11 +68,11 @@ export default function NotePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?.id]);
 
-  if (isCloudOnly && !localNote && cloudLoading) {
+  if (remote.loading) {
     return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{isSharedWithMe ? "Loading shared note…" : "Loading from the cloud…"}</div>;
   }
-  if (isCloudOnly && !localNote && cloudMissing) {
-    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{remoteError ?? "This file isn't available — it may have been removed from the cloud."}</div>;
+  if (remote.unavailable) {
+    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{remote.error ?? "This file isn't available — it may have been removed from the cloud."}</div>;
   }
   if (missing) return <MissingNoteMessage state={missing} />;
   if (!note) return null;

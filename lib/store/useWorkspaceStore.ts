@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { moveToLocalTrash, restoreLocalTrash } from "@/lib/localTrash";
 import type { Note, Tag, NoteType } from "@/lib/types/note";
-import { MOCK_NOTES, MOCK_TAGS } from "@/lib/mock/notes";
+import { QUICK_NOTES_FOLDER, quickNoteBaseName } from "@/lib/capture/names";
+import { ensureFile, writeUniqueFile } from "@/lib/capture/files";
 import {
   pickDirectoryOrCancel,
   isFileSystemAccessSupported,
@@ -150,6 +151,15 @@ async function persistOpenWorkspaceHandles(state: WorkspaceState) {
   await saveHandleList(WORKSPACES_KEY, state.workspaces.map((w) => w.dirHandle)).catch(() => {});
 }
 
+export type CaptureResult =
+  | { ok: true; noteId: string }
+  | { ok: false; reason: "no-workspace" | "write-failed" };
+
+/** The folder quick captures go to: the active one, else the first. */
+function captureWorkspace(state: { workspaces: WorkspaceEntry[]; activeWorkspaceId: string | null }) {
+  return state.workspaces.find((w) => w.id === state.activeWorkspaceId) ?? state.workspaces[0];
+}
+
 interface WorkspaceState {
   workspaces: WorkspaceEntry[];
   /** Default target workspace for actions that aren't scoped to a specific
@@ -164,7 +174,7 @@ interface WorkspaceState {
   /** In-memory content for notes without a real file yet (e.g. quick notes
    *  saved before any folder was opened). Falls back to disk otherwise. */
   noteContents: Record<string, string>;
-  notes: Note[]; // unified list across every open workspace — mock until one is opened
+  notes: Note[]; // unified list across every open workspace (empty until one is opened)
   tags: Tag[]; // tag registry across every open workspace
   activeTagFilter: string | null;
   isSupported: boolean;
@@ -209,8 +219,16 @@ interface WorkspaceState {
   recentNoteIds: string[];
   touchRecent: (noteId: string) => void;
 
-  /** Signature "Quick Note" feature — saves instantly as a real .note, no navigation. */
-  addQuickNote: (text: string) => Promise<void>;
+  /** Quick Note: saves the text as "Quick Notes/<first line>.txt" in the
+   *  active (or first) folder, never over an existing file. Local only;
+   *  with no folder open nothing is saved. */
+  addQuickNote: (text: string) => Promise<CaptureResult>;
+  /** Opens `path` in the active (or first) folder, creating it with
+   *  `initialContent` only if it isn't on disk (Daily Note, To-do). */
+  openOrCreateFile: (path: string, initialContent: string) => Promise<CaptureResult>;
+  /** Reopens remembered folders (the click allows Chrome's permission
+   *  prompt), or asks for one if none. True when a folder is open. */
+  connectWorkspace: () => Promise<boolean>;
 
   createNote: (title: string, type: NoteType, workspaceId?: string, folderPath?: string) => Promise<Note>;
   /** Renames a note's title and/or file. Resolves to the note's id
@@ -245,27 +263,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   restoring: true,
   fileHandles: {},
   noteContents: {},
-  notes: MOCK_NOTES,
-  tags: MOCK_TAGS,
+  notes: [],
+  tags: [],
   activeTagFilter: null,
   isSupported: isFileSystemAccessSupported(),
-  recentNoteIds: MOCK_NOTES.slice(0, 3).map((n) => n.id),
+  recentNoteIds: [],
 
   addWorkspace: async () => {
     const dirHandle = await pickDirectoryOrCancel({ id: "z-note-workspace" });
     if (!dirHandle) return; // picker cancelled
     const { entry, notes, tags, fileHandles } = await loadWorkspaceContents(dirHandle);
     set((s) => {
-      // First real workspace replaces the demo/mock notes; after that,
-      // every additional workspace just adds its own notes alongside.
-      const hadRealWorkspace = s.workspaces.length > 0;
+      // Every workspace adds its own notes alongside the others.
       return {
         workspaces: [...s.workspaces.filter((w) => w.id !== entry.id), entry],
         activeWorkspaceId: entry.id,
-        notes: [...(hadRealWorkspace ? s.notes : []).filter((n) => n.workspaceId !== entry.id), ...notes],
-        tags: [...(hadRealWorkspace ? s.tags : []).filter((t) => t.workspaceId !== entry.id), ...tags],
+        notes: [...s.notes.filter((n) => n.workspaceId !== entry.id), ...notes],
+        tags: [...s.tags.filter((t) => t.workspaceId !== entry.id), ...tags],
         fileHandles: { ...s.fileHandles, ...fileHandles },
-        recentNoteIds: hadRealWorkspace ? s.recentNoteIds : [],
       };
     });
     await persistOpenWorkspaceHandles(get());
@@ -282,14 +297,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ({ entry, notes, tags, fileHandles } = await loadWorkspaceContents(zNoteDir));
     }
     set((s) => {
-      const hadRealWorkspace = s.workspaces.length > 0;
       return {
         workspaces: [...s.workspaces.filter((w) => w.id !== entry.id), entry],
         activeWorkspaceId: entry.id,
-        notes: [...(hadRealWorkspace ? s.notes : []).filter((n) => n.workspaceId !== entry.id), ...notes],
-        tags: [...(hadRealWorkspace ? s.tags : []).filter((t) => t.workspaceId !== entry.id), ...tags],
+        notes: [...s.notes.filter((n) => n.workspaceId !== entry.id), ...notes],
+        tags: [...s.tags.filter((t) => t.workspaceId !== entry.id), ...tags],
         fileHandles: { ...s.fileHandles, ...fileHandles },
-        recentNoteIds: hadRealWorkspace ? s.recentNoteIds : [],
       };
     });
     await persistOpenWorkspaceHandles(get());
@@ -366,11 +379,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         notes: loaded.flatMap((l) => l.notes),
         tags: loaded.flatMap((l) => l.tags),
         fileHandles: Object.assign({}, ...loaded.map((l) => l.fileHandles)),
-        recentNoteIds: [],
+        // recentNoteIds stay: cloud or shared notes opened before the
+        // folders finished reopening are still recent.
       });
     } catch {
-      // Nothing remembered, or permission silently denied — fall back to
-      // the mock/demo state, which is already the default.
+      // Nothing remembered, or permission silently denied — stay with no
+      // folder open (the starting state).
     } finally {
       set({ restoring: false });
     }
@@ -685,57 +699,56 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     })),
 
   addQuickNote: async (text) => {
-    const id = `quick-${Date.now()}`;
-    const now = new Date().toISOString();
-    // Title comes from the first line only — using the raw multi-line text
-    // here was the bug: embedded newlines made it into the sanitized file
-    // name, which the File System Access API rejects, so any quick note
-    // with more than one line silently failed to save to disk. The saved
-    // file still gets the full multi-line `text` below.
-    const firstLine = text.split("\n")[0].trim();
-    const title = firstLine.slice(0, 60) || "Untitled quick note";
-
-    const state = get();
-    const entry = state.workspaces.find((w) => w.id === state.activeWorkspaceId) ?? state.workspaces[0];
-    let path = `${id}.txt`;
-    let hasLocalHandle = false;
-    let noteId = id;
-    let workspaceId: string | undefined;
-
-    if (entry) {
-      try {
-        const quickDir = await getOrCreateSubdirectory(entry.dirHandle, "Quick Notes");
-        const fileName = `${sanitizeFileName(title) || id}.txt`;
-        const handle = await createFile(quickDir, fileName);
-        await writeFile(handle, text);
-        hasLocalHandle = true;
-        path = `Quick Notes/${fileName}`;
-        workspaceId = entry.id;
-        noteId = compositeId(entry.id, path);
-        set((s) => ({ fileHandles: { ...s.fileHandles, [noteId]: handle } }));
-      } catch (err) {
-        console.error("Failed to write quick note to disk, keeping it in-memory only.", err);
-      }
+    const entry = captureWorkspace(get());
+    if (!entry) return { ok: false, reason: "no-workspace" };
+    try {
+      const { handle, path } = await writeUniqueFile(
+        entry.dirHandle,
+        QUICK_NOTES_FOLDER,
+        quickNoteBaseName(text, new Date()),
+        "txt",
+        text
+      );
+      const noteId = compositeId(entry.id, path);
+      set((s) => ({ fileHandles: { ...s.fileHandles, [noteId]: handle } }));
+      await get().refreshWorkspace(entry.id);
+      return { ok: true, noteId };
+    } catch (err) {
+      console.error("Failed to write quick note to disk.", err);
+      return { ok: false, reason: "write-failed" };
     }
+  },
 
-    const note: Note = {
-      id: noteId,
-      title,
-      type: "txt",
-      path,
-      workspaceId,
-      tagIds: [],
-      isFavorite: false,
-      createdAt: now,
-      updatedAt: now,
-      hasLocalHandle,
-    };
+  openOrCreateFile: async (path, initialContent) => {
+    const entry = captureWorkspace(get());
+    if (!entry) return { ok: false, reason: "no-workspace" };
+    try {
+      const { handle, created } = await ensureFile(entry.dirHandle, path, initialContent);
+      const noteId = compositeId(entry.id, path);
+      set((s) => ({ fileHandles: { ...s.fileHandles, [noteId]: handle } }));
+      // A file that was already on disk but isn't listed yet (made on
+      // another device, or before a refresh) needs the re-walk too.
+      if (created || !get().notes.some((n) => n.id === noteId)) await get().refreshWorkspace(entry.id);
+      return { ok: true, noteId };
+    } catch (err) {
+      console.error("Failed to open or create file.", err);
+      return { ok: false, reason: "write-failed" };
+    }
+  },
 
-    set((s) => ({
-      notes: [note, ...s.notes],
-      noteContents: { ...s.noteContents, [noteId]: text },
-    }));
-    if (hasLocalHandle && workspaceId) await get().refreshWorkspace(workspaceId);
+  connectWorkspace: async () => {
+    // Called from a click, so Chrome may show its "allow this folder
+    // again?" prompt for folders remembered from last time.
+    // Browsers without folder access (Firefox, Safari) can't open one:
+    // treat it like a cancelled picker, nothing happens.
+    if (!isFileSystemAccessSupported()) return false;
+    try {
+      await get().restoreWorkspaces();
+      if (get().workspaces.length === 0) await get().addWorkspace();
+    } catch (err) {
+      console.error("Couldn't open a folder.", err);
+    }
+    return get().workspaces.length > 0;
   },
 
   createNote: async (title, type, workspaceId, folderPath = "") => {

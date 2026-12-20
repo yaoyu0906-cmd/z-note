@@ -10,6 +10,7 @@ import { parseCloudNoteId } from "@/lib/cloudNote";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useCollabStore } from "@/lib/store/useCollabStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { claimLive, liveSession, releaseLive, setLiveSession, subscribeLive, subscribeLiveSessions } from "@/lib/collab/liveClaims";
 import type { Note } from "@/lib/types/note";
 
 /** Which cloud workspace key + path a note has in its owner's cloud copy. */
@@ -78,12 +79,29 @@ interface UseCollabSessionArgs {
   localBaseline: () => string | null;
 }
 
-export function useCollabSession({ note, enabled, createStrategy, isDirty, localBaseline }: UseCollabSessionArgs) {
+/**
+ * Starts the live collaboration session for a shared note in this editor.
+ * `session` is this editor's own session (null in the second split pane of
+ * the same shared note, which waits for the claim). `live` is the file's
+ * running session in whichever pane holds it: use it for saving, read-only
+ * state and pausing other remote updates, so the second pane never saves
+ * around the session or says "saved" when nothing reached the shared copy.
+ * Cursor drawing stays with `session`.
+ */
+export function useCollabSession({ note, enabled, createStrategy, isDirty, localBaseline }: UseCollabSessionArgs): {
+  session: CollabSession | null;
+  live: CollabSession | null;
+} {
   const fileId = useCollabFileId(note);
   const user = useAuthStore((s) => s.user);
   const myColor = useCollabPrefs((s) => s.myColor);
   const accessTick = useCollabStore((s) => s.accessTick);
   const [session, setSession] = useState<CollabSession | null>(null);
+  // This editor's identity for the one-live-session-per-file claim
+  // (lib/collab/liveClaims.ts); claimTick bumps to retry after a release.
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("collab-editor");
+  const [claimTick, setClaimTick] = useState(0);
 
   const createRef = useRef(createStrategy);
   createRef.current = createStrategy;
@@ -94,6 +112,11 @@ export function useCollabSession({ note, enabled, createStrategy, isDirty, local
 
   useEffect(() => {
     if (!fileId || !user || !enabled) return;
+    const owner = ownerRef.current!;
+    // The same shared note is already live in the other pane: wait, and
+    // take over when that pane lets go. This pane stays in step meanwhile
+    // through the same-note split sync (lib/useDraftFromOtherPane.ts).
+    if (!claimLive(fileId, owner)) return subscribeLive(() => setClaimTick((t) => t + 1));
     const initial: Permission = collabNotePermission(note.id) ?? (parseCollabNoteId(note.id) ? "viewer" : "owner");
     const s = new CollabSession({
       fileId,
@@ -110,12 +133,14 @@ export function useCollabSession({ note, enabled, createStrategy, isDirty, local
       localBaseline: () => baselineRef.current(),
     });
     setSession(s);
+    setLiveSession(fileId, owner, s);
     return () => {
       s.stop();
       setSession(null);
+      releaseLive(fileId, owner);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileId, user?.id, note.id, enabled]);
+  }, [fileId, user?.id, note.id, enabled, claimTick]);
 
   useEffect(() => {
     if (session && user) session.setSelfColor(myColor ?? defaultColorFor(user.id));
@@ -125,7 +150,12 @@ export function useCollabSession({ note, enabled, createStrategy, isDirty, local
     if (accessTick) void session?.checkAccess();
   }, [accessTick, session]);
 
-  return session;
+  const held = useSyncExternalStore(
+    subscribeLiveSessions,
+    () => (fileId ? liveSession<CollabSession>(fileId) : null),
+    () => null
+  );
+  return { session, live: session ?? held };
 }
 
 const noopSubscribe = () => () => {};

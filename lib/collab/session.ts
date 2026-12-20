@@ -110,6 +110,14 @@ export const supabaseTransport: CollabTransport = {
     } catch {
       // The subscribe below reports the failure.
     }
+    // A channel for this topic that's still closing (the other split pane
+    // just handed the session over, or the note was reopened quickly)
+    // would be handed back by channel(topic) and never join again: wait
+    // for it to finish closing first. A joined or joining one belongs to a
+    // live session and is left alone (only one editor holds a file's
+    // session at a time, lib/collab/liveClaims.ts).
+    const stale = supabase.getChannels().find((c) => c.topic === `realtime:${topic}`);
+    if (stale && stale.state !== "joined" && stale.state !== "joining") await supabase.removeChannel(stale);
     const channel = supabase.channel(topic, {
       config: { private: true, broadcast: { self: false }, presence: { key: presenceKey } },
     });

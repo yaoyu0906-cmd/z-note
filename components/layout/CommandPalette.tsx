@@ -17,6 +17,8 @@ import { findLocalLink } from "@/lib/cloudLocal";
 import { buildCloudNoteId } from "@/lib/cloudNote";
 import { buildCollabNoteId } from "@/lib/collab/ids";
 import { createClient } from "@/lib/supabase/client";
+import { QUICK_NOTES_FOLDER } from "@/lib/capture/names";
+import type { Note } from "@/lib/types/note";
 
 /** tag: where a hit lives when it isn't a file on this computer. */
 type TextHit = { id: string; type: string; title: string; snippet: string; tag?: "Cloud" | "Shared" };
@@ -61,6 +63,11 @@ async function searchSharedText(q: string): Promise<TextHit[]> {
       tag: "Shared" as const,
     };
   });
+}
+
+/** Notes saved by Quick Note: "Quick Notes/…" in a local folder. */
+function isQuickNote(n: Note): boolean {
+  return n.hasLocalHandle === true && n.path.startsWith(`${QUICK_NOTES_FOLDER}/`);
 }
 
 interface CommandCtx {
@@ -178,14 +185,14 @@ export function CommandPalette() {
   const filteredQuickNotes = useMemo(
     () =>
       notes
-        .filter((n) => n.id.startsWith("quick-") && n.title.toLowerCase().includes(query.toLowerCase()))
+        .filter((n) => isQuickNote(n) && n.title.toLowerCase().includes(query.toLowerCase()))
         .slice(0, 6),
     [notes, query]
   );
   const filteredNotes = useMemo(
     () =>
       notes
-        .filter((n) => !n.id.startsWith("quick-") && n.title.toLowerCase().includes(query.toLowerCase()))
+        .filter((n) => !isQuickNote(n) && n.title.toLowerCase().includes(query.toLowerCase()))
         .slice(0, 6),
     [notes, query]
   );

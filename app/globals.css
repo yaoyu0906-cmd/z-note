@@ -232,3 +232,126 @@ html.dark .quote-speaker {
 .dark .zn-note-link.zn-note-link-missing {
   color: theme("colors.graphiteDark");
 }
+
+/* Markdown to-do lists ("- [ ] milk") in the preview, read-only views and
+   PDF export: no bullet in front, a rounded box in the app's green, and a
+   ticked item's own text greyed and struck through (never its sub-items).
+   Classes come from taskListHtml (lib/editor/taskList.ts); clicks are
+   handled by MarkdownEditor. Loose lists put the box inside a <p>. */
+/* Bullets and boxes share one column. The browser's own bullet dot lands
+   in a different spot per browser, zoom and font, so markdown bullets are
+   drawn here instead, by the same rule as the to-do box: both hang left of
+   the text with their centre --zn-mark-c from where the text starts, and
+   both are centred on the letters (vertical-align middle + the same lift).
+   That keeps dot, box and text lined up everywhere, wrapped lines included. */
+.zn-md {
+  --zn-mark-c: 1.125em; /* text start → centre of the dot / box */
+  --zn-mark-lift: -0.1em;
+}
+/* List indent = the box's width plus its gap (0.525em + --zn-mark-c), so the
+   box column's left edge lines up with the paragraph text around the list,
+   and a nested list's boxes line up under their parent's text. */
+.zn-md ul,
+.zn-md ol {
+  padding-inline-start: calc(var(--zn-mark-c) + 0.525em);
+}
+.zn-md li {
+  padding-inline-start: 0;
+}
+.zn-md ul > li {
+  list-style: none;
+}
+.zn-md ul > li:not(:has(> p:first-child, > .zn-task-box))::before,
+.zn-md ul > li > p:first-child:not(:has(> .zn-task-box))::before {
+  content: "";
+  display: inline-block;
+  width: 0.375em;
+  height: 0.375em;
+  margin: 0 calc(var(--zn-mark-c) - 0.1875em) 0 calc(-1 * (var(--zn-mark-c) + 0.1875em));
+  border-radius: 50%;
+  background: var(--tw-prose-bullets);
+  vertical-align: middle;
+  position: relative;
+  top: var(--zn-mark-lift);
+}
+/* A paragraph that introduces a list sits close to it. */
+.zn-md p:has(+ ul, + ol) {
+  margin-bottom: 0.5em;
+}
+.zn-md p + ul,
+.zn-md p + ol {
+  margin-top: 0;
+}
+.prose li:has(> .zn-task-box, > p:first-child > .zn-task-box) {
+  list-style: none;
+}
+.prose .zn-task-box {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 1.05em;
+  height: 1.05em;
+  /* Same column rule as the bullet dot above (fallbacks for .prose views
+     outside .zn-md). */
+  margin: 0 calc(var(--zn-mark-c, 1.125em) - 0.525em) 0
+    calc(-1 * (var(--zn-mark-c, 1.125em) + 0.525em));
+  vertical-align: middle;
+  position: relative;
+  top: var(--zn-mark-lift, -0.1em);
+  border: 1.5px solid #6b6f76;
+  border-radius: 0.3em;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+.prose .zn-task-box::before {
+  content: "";
+  width: 0.62em;
+  height: 0.62em;
+  background: #ffffff;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  transform: scale(0);
+  transition: transform 0.12s;
+}
+.prose .zn-task-box:hover:not(:disabled) {
+  border-color: #2f5d50;
+}
+.prose .zn-task-box:focus-visible {
+  outline: 2px solid #2f5d50;
+  outline-offset: 2px;
+}
+.prose .zn-task-box:checked {
+  background: #2f5d50;
+  border-color: #2f5d50;
+}
+.prose .zn-task-box:checked::before {
+  transform: scale(1);
+}
+.prose .zn-task-box:disabled {
+  cursor: default;
+}
+.prose .zn-task-box:checked + .zn-task-text {
+  color: #6b6f76;
+  text-decoration: line-through;
+  text-decoration-color: rgba(107, 111, 118, 0.6);
+}
+html.dark .prose .zn-task-box {
+  border-color: #9297a0;
+}
+html.dark .prose .zn-task-box:hover:not(:disabled),
+html.dark .prose .zn-task-box:focus-visible {
+  border-color: #6fb79e;
+  outline-color: #6fb79e;
+}
+html.dark .prose .zn-task-box:checked {
+  background: #6fb79e;
+  border-color: #6fb79e;
+}
+html.dark .prose .zn-task-box::before {
+  background: #17181b;
+}
+html.dark .prose .zn-task-box:checked + .zn-task-text {
+  color: #9297a0;
+  text-decoration-color: rgba(146, 151, 160, 0.6);
+}

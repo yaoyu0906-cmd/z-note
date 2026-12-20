@@ -135,6 +135,10 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   modeRef.current = mode;
   const viewEditorRef = useRef<ReturnType<typeof useEditor>>(null);
   const sessionRef = useRef<CollabSession | null>(null);
+  // The file's live session in whichever split pane holds it (this one's
+  // own, or the other pane's): saving, read-only and pausing other remote
+  // updates go through it (lib/collab/useCollab.ts).
+  const liveRef = useRef<CollabSession | null>(null);
   /** What this pane last wrote to the shared draft (so it can tell its
    *  own writes from the other split pane's). */
   const ownDraftRef = useRef<string | null>(null);
@@ -210,11 +214,12 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   // the part that differs is replaced, so this pane's cursor and its own
   // undo history (for everything else) survive. Not an undo step here
   // (undo belongs to the pane that made the change), and not written
-  // back to the draft, so the panes don't echo. A shared note with a
-  // live session is already kept in step by it.
+  // back to the draft, so the panes don't echo. A shared note's live
+  // session runs in only one of the two panes (lib/collab/liveClaims.ts);
+  // when it's this one, the other pane's edits are sent on from here.
   useDraftFromOtherPane(note.id, (draft) => {
     const ed = editorRef.current;
-    if (!ed || ed.isDestroyed || sessionRef.current) return;
+    if (!ed || ed.isDestroyed) return;
     if (draft === ownDraftRef.current || draft === ed.getHTML()) return;
     let next;
     try {
@@ -240,6 +245,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     ed.view.dispatch(tr);
     ownDraftRef.current = ed.getHTML();
     if (modeRef.current === "split") viewEditorRef.current?.commands.setContent(ed.getJSON(), false);
+    sessionRef.current?.noteLocalChange();
   });
 
   // Read-only mirror used only when mode === "split". Always instantiated
@@ -335,9 +341,9 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     lastSavedRef.current = baseline;
     useDraftStore.getState().markSaved(note.id, baseline);
   };
-  useCloudRealtime(note.id, () => editor?.getHTML() ?? "", applyRemote, () => sessionRef.current !== null);
+  useCloudRealtime(note.id, () => editor?.getHTML() ?? "", applyRemote, () => liveRef.current !== null);
   // Synced local files: bring in newer cloud edits on open (asks if both changed).
-  useSyncedPullOnOpen(note, applyRemote, () => sessionRef.current !== null);
+  useSyncedPullOnOpen(note, applyRemote, () => liveRef.current !== null);
 
   // ---- Live collaboration ------------------------------------------------
   /**
@@ -369,7 +375,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     ed.view.dispatch(tr);
   }
 
-  const session = useCollabSession({
+  const { session, live } = useCollabSession({
     note,
     enabled: contentReady && !!editor,
     createStrategy: () => createTextStrategy({ getText: () => editorRef.current?.getHTML() ?? "", setText: applyExternalHtml }),
@@ -377,7 +383,8 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     localBaseline: () => useDraftStore.getState().savedContent[note.id] ?? null,
   });
   sessionRef.current = session;
-  const collab = useSessionSnapshot(session);
+  liveRef.current = live;
+  const collab = useSessionSnapshot(live);
   const remoteCursors = useSessionCursors(session);
   const colorFor = usePeerColor();
   const isSharedWithMe = isCollabNoteId(note.id);
@@ -441,7 +448,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     const unregister = registerSave(note.id, async () => {
       if (!editor) return;
       const html = editor.getHTML();
-      const live = sessionRef.current;
+      const live = liveRef.current;
       if (live) {
         // A shared note: the shared copy is saved through the live session
         // (which merges with everyone else's edits) instead of the plain
@@ -698,7 +705,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
             }}
           />
           <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
-          <PresenceBar session={session} />
+          <PresenceBar session={live} />
           <ShareButton target={{ kind: "note", note }} />
         </div>
       </div>

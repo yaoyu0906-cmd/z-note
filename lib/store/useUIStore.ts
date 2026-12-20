@@ -43,6 +43,13 @@ interface UIState {
    *  of this state. */
   pendingTabClose: { id: string; type: string; label: string } | null;
   setPendingTabClose: (value: { id: string; type: string; label: string } | null) => void;
+
+  /** A note to open with the cursor at the end of its text (the home
+   *  page's Daily Note / To-do cards), consumed by the editor once the
+   *  file's content has loaded. */
+  focusAtEndNoteId: string | null;
+  requestFocusAtEnd: (noteId: string) => void;
+  clearFocusAtEnd: () => void;
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -74,4 +81,8 @@ export const useUIStore = create<UIState>((set) => ({
 
   pendingTabClose: null,
   setPendingTabClose: (pendingTabClose) => set({ pendingTabClose }),
+
+  focusAtEndNoteId: null,
+  requestFocusAtEnd: (focusAtEndNoteId) => set({ focusAtEndNoteId }),
+  clearFocusAtEnd: () => set({ focusAtEndNoteId: null }),
 }));

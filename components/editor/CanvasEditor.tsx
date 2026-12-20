@@ -103,6 +103,10 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   const elementsRef = useRef(state.elements);
   elementsRef.current = state.elements;
   const sessionRef = useRef<CollabSession | null>(null);
+  // The file's live session in whichever split pane holds it (this one's
+  // own, or the other pane's): saving, read-only and pausing other remote
+  // updates go through it (lib/collab/useCollab.ts).
+  const liveRef = useRef<CollabSession | null>(null);
   /** True while this pane is writing the shared draft itself, so it
    *  doesn't take its own write for the other split pane's. */
   const writingDraftRef = useRef(false);
@@ -172,10 +176,12 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   }, [isDirty, toDocument, note.id]);
 
   // The same canvas open in the other split pane: take its drawing in.
-  // Each pane keeps its own zoom and position. A shared canvas with a
-  // live session is already kept in step by it.
+  // Each pane keeps its own zoom and position. A shared canvas's live
+  // session runs in only one of the two panes (lib/collab/liveClaims.ts);
+  // when it's this one, the change below reaches collaborators through
+  // the "element changes" effect further down.
   useDraftFromOtherPane(note.id, (draft) => {
-    if (sessionRef.current || writingDraftRef.current) return;
+    if (writingDraftRef.current) return;
     let elements;
     try {
       elements = parseCanvasDocument(draft).elements;
@@ -230,13 +236,13 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
     note.id,
     () => JSON.stringify(toDocument()),
     (remoteJson) => setLoadedContent(remoteJson),
-    () => sessionRef.current !== null
+    () => liveRef.current !== null
   );
   // Synced local files: bring in newer cloud edits on open (asks if both changed).
-  useSyncedPullOnOpen(note, (remoteJson) => setLoadedContent(remoteJson), () => sessionRef.current !== null);
+  useSyncedPullOnOpen(note, (remoteJson) => setLoadedContent(remoteJson), () => liveRef.current !== null);
 
   // ---- Live collaboration ------------------------------------------------
-  const session = useCollabSession({
+  const { session, live } = useCollabSession({
     note,
     enabled: contentReady,
     createStrategy: () =>
@@ -250,7 +256,8 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
     localBaseline: () => useDraftStore.getState().savedContent[note.id] ?? null,
   });
   sessionRef.current = session;
-  const collab = useSessionSnapshot(session);
+  liveRef.current = live;
+  const collab = useSessionSnapshot(live);
   const remoteCursors = useSessionCursors(session);
   const colorFor = usePeerColor();
   const isSharedWithMe = isCollabNoteId(note.id);
@@ -300,7 +307,7 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
     const unregister = registerSave(note.id, async () => {
       flushDraftRef.current();
       const json = JSON.stringify(toDocumentRef.current());
-      const live = sessionRef.current;
+      const live = liveRef.current;
       if (live) {
         // A shared canvas: the shared copy is saved through the live
         // session (merged per element with everyone else's edits) instead
@@ -652,7 +659,7 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
         collabSlot={
           <>
             <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
-            <PresenceBar session={session} />
+            <PresenceBar session={live} />
             <ShareButton target={{ kind: "note", note }} />
           </>
         }

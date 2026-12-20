@@ -5,6 +5,7 @@ import { useMarkdownHtml } from "@/lib/safeHtml";
 import { useEditor, EditorContent } from "@tiptap/react";
 import { sharedExtensions, PROSE_CLASSES } from "@/components/editor/RichNoteEditor";
 import { MARKDOWN_PROSE_CLASSES } from "@/components/editor/MarkdownEditor";
+import { taskListHtml } from "@/lib/editor/taskList";
 import { CanvasSurface } from "@/components/editor/canvas/CanvasSurface";
 import { useCanvasEditorState, parseCanvasDocument } from "@/lib/canvas/useCanvasEditorState";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
@@ -38,7 +39,8 @@ export function ReadOnlyContent({ fileType, content }: { fileType: NoteFileType;
 
 function MarkdownView({ content }: { content: string }) {
   const html = useMarkdownHtml(content);
-  return <div className={MARKDOWN_PROSE_CLASSES} dangerouslySetInnerHTML={{ __html: html }} />;
+  const shown = useMemo(() => taskListHtml(html, false), [html]);
+  return <div className={MARKDOWN_PROSE_CLASSES} dangerouslySetInnerHTML={{ __html: shown }} />;
 }
 
 function RichView({ content }: { content: string }) {

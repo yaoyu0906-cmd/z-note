@@ -40,10 +40,13 @@ import { BacklinksFooter, LinkMessage, useLinkSuggest, useMissingLinks, useOpenN
 import { ExportPdfButton } from "@/components/editor/ExportPdfButton";
 import { printToPdf, visibleBackground } from "@/lib/exportPdf";
 import { OutlineButton, OutlinePanel, markdownHeadings, useOutlineOpen, type OutlineHeading } from "@/components/editor/OutlinePanel";
+import { useUIStore } from "@/lib/store/useUIStore";
+import { templateHint } from "@/lib/capture/names";
+import { findTasks, taskListHtml, toggleTask } from "@/lib/editor/taskList";
 
 /** Rendered-markdown styling, shared with the view-only link page. */
 export const MARKDOWN_PROSE_CLASSES =
-  "p-4 prose prose-sm dark:prose-invert max-w-none overflow-auto h-full zn-scroll " +
+  "zn-md p-4 prose prose-sm dark:prose-invert max-w-none overflow-auto h-full zn-scroll " +
   "prose-headings:text-ink dark:prose-headings:text-inkDark " +
   "prose-h1:text-2xl prose-h1:font-bold " +
   "prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-6 " +
@@ -152,6 +155,10 @@ export function MarkdownEditor({
 
   // ---- Live collaboration ------------------------------------------------
   const sessionRef = useRef<CollabSession | null>(null);
+  // The file's live session in whichever split pane holds it (this one's
+  // own, or the other pane's): saving, read-only and pausing other remote
+  // updates go through it (lib/collab/useCollab.ts).
+  const liveRef = useRef<CollabSession | null>(null);
   const cursorsOverlayRef = useRef<HTMLPreElement>(null);
   const pendingSelectionRef = useRef<{ start: number; end: number; dir: "forward" | "backward" | "none" } | null>(null);
 
@@ -227,11 +234,13 @@ export function MarkdownEditor({
   });
 
   // The same note open in the other split pane: take its edits in (the
-  // cursor stays on the same text). A shared note with a live session is
-  // already kept in step by that session.
+  // cursor stays on the same text). A shared note's live session runs in
+  // only one of the two panes (lib/collab/liveClaims.ts); when it's this
+  // one, the other pane's typing is sent on from here.
   useDraftFromOtherPane(note.id, (draft) => {
-    if (sessionRef.current || draft === contentRef.current) return;
+    if (draft === contentRef.current) return;
     applyExternal(draft);
+    sessionRef.current?.noteLocalChange();
   });
 
   useLayoutEffect(() => {
@@ -242,7 +251,7 @@ export function MarkdownEditor({
     el.setSelectionRange(sel.start, sel.end, sel.dir);
   }, [content]);
 
-  const session = useCollabSession({
+  const { session, live } = useCollabSession({
     note,
     enabled: contentReady,
     createStrategy: () => createTextStrategy({ getText: () => contentRef.current, setText: applyExternal }),
@@ -250,7 +259,8 @@ export function MarkdownEditor({
     localBaseline: () => useDraftStore.getState().savedContent[note.id] ?? null,
   });
   sessionRef.current = session;
-  const collab = useSessionSnapshot(session);
+  liveRef.current = live;
+  const collab = useSessionSnapshot(live);
   const remoteCursors = useSessionCursors(session);
   const colorFor = usePeerColor();
   const isSharedWithMe = isCollabNoteId(note.id);
@@ -287,9 +297,9 @@ export function MarkdownEditor({
     lastSavedRef.current = remote;
     useDraftStore.getState().markSaved(note.id, remote);
   };
-  useCloudRealtime(note.id, () => contentRef.current, applyRemote, () => sessionRef.current !== null);
+  useCloudRealtime(note.id, () => contentRef.current, applyRemote, () => liveRef.current !== null);
   // Synced local files: bring in newer cloud edits on open (asks if both changed).
-  useSyncedPullOnOpen(note, applyRemote, () => sessionRef.current !== null);
+  useSyncedPullOnOpen(note, applyRemote, () => liveRef.current !== null);
 
   // Establish (or confirm) the known-good baseline for this note. If a
   // draft was already cached (see the useState initializer above), the
@@ -332,6 +342,29 @@ export function MarkdownEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle, note.id]);
 
+  // Opened from a home Daily Note / To-do card: cursor at the end of the
+  // text, ready to type. Only once the file's content is in — earlier, the
+  // caret would land at 0 in a still-empty box.
+  const focusAtEndNoteId = useUIStore((s) => s.focusAtEndNoteId);
+  useEffect(() => {
+    if (focusAtEndNoteId !== note.id || !contentReady) return;
+    if (mode !== "code") {
+      setMode("code");
+      return; // runs again once the text box is back
+    }
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+    el.scrollTop = el.scrollHeight;
+    useUIStore.getState().clearFocusAtEnd();
+  }, [focusAtEndNoteId, note.id, contentReady, mode]);
+
+  // The faint "Type [[ to link" tip in a fresh Daily Note or To-do. Drawn
+  // in the highlight layer only, never part of the text or the file.
+  const hint = note.hasLocalHandle && isMarkdown ? templateHint(note.path, content) : null;
+
   // Register Ctrl+S / autosave for whichever note is currently mounted.
   // Each pass takes a snapshot of the text as it is at that moment, writes
   // THAT, and afterwards only records "this snapshot is stored" — it never
@@ -348,7 +381,7 @@ export function MarkdownEditor({
   useEffect(() => {
     const unregister = registerSave(note.id, async () => {
       const snapshot = contentRef.current;
-      const live = sessionRef.current;
+      const live = liveRef.current;
       if (live) {
         // A shared note: the shared copy is saved through the live session
         // (which merges with everyone else's edits) instead of the plain
@@ -575,8 +608,28 @@ export function MarkdownEditor({
     }
   }
 
-  /** A click on a link in the preview. */
+  /** A click on a link, or on a to-do box, in the preview. */
   function handlePreviewClick(e: React.MouseEvent<HTMLDivElement>) {
+    const box = (e.target as HTMLElement).closest<HTMLInputElement>("input[data-zn-task]");
+    if (box) {
+      // The box itself never flips: the text is edited ("[ ]" <-> "[x]")
+      // and the preview redraws from it, so the two can't disagree.
+      e.preventDefault();
+      if (readOnly || !contentReady) return;
+      const boxes = Array.from(previewRef.current?.querySelectorAll("input[type=checkbox]") ?? []);
+      const index = boxes.indexOf(box);
+      const text = contentRef.current;
+      // Only when the boxes on screen and the tasks in the text line up.
+      if (index < 0 || boxes.length !== findTasks(text).length) return;
+      const next = toggleTask(text, index);
+      if (next !== null) {
+        // The preview redraws, which would drop keyboard focus: put it back
+        // on the same box so Tab / Space carry on from here.
+        pendingTaskFocusRef.current = index;
+        commitLocal(next);
+      }
+      return;
+    }
     const link = (e.target as HTMLElement).closest<HTMLElement>("a[data-zn-note]");
     if (!link) return;
     e.preventDefault();
@@ -618,6 +671,16 @@ export function MarkdownEditor({
     () => linkifyHtml(previewHtml, missingLinks, isScratchPad ? () => SCRATCH_PAD_LINK_HINT : undefined),
     [previewHtml, missingLinks, isScratchPad]
   );
+  // On screen, to-do boxes can be ticked unless the note is read-only (the
+  // PDF export keeps the plain, disabled boxes).
+  const previewScreenHtml = useMemo(() => taskListHtml(linkedHtml, !readOnly), [linkedHtml, readOnly]);
+  const pendingTaskFocusRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const index = pendingTaskFocusRef.current;
+    if (index === null) return;
+    pendingTaskFocusRef.current = null;
+    previewRef.current?.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[index]?.focus();
+  }, [previewScreenHtml]);
   const headings = useMemo(() => (isMarkdown ? markdownHeadings(content) : []), [isMarkdown, content]);
 
   // The PDF is the Preview, whichever view is showing: same fonts,
@@ -625,7 +688,7 @@ export function MarkdownEditor({
   const exportPdf = () =>
     printToPdf({
       title: note.title,
-      bodyHtml: `<div class="${MARKDOWN_PROSE_CLASSES}">${linkedHtml}</div>`,
+      bodyHtml: `<div class="${MARKDOWN_PROSE_CLASSES}">${taskListHtml(linkedHtml, false)}</div>`,
       background: visibleBackground(rootRef.current),
       page: "document",
     });
@@ -673,7 +736,7 @@ export function MarkdownEditor({
           {isMarkdown && <OutlineButton open={outlineOpen} onToggle={() => setOutlineOpen(!outlineOpen)} />}
           <ExportPdfButton run={exportPdf} />
           <div className="w-px h-5 bg-line dark:bg-lineDark mx-0.5" />
-          <PresenceBar session={session} />
+          <PresenceBar session={live} />
           <ShareButton target={{ kind: "note", note }} />
         </div>
       </div>
@@ -705,7 +768,11 @@ export function MarkdownEditor({
                   >
                     <code>
                       {highlightToReact(content, "markdown")}
-                      {trailingLineFiller(content)}
+                      {hint ? (
+                        <span className="text-graphite dark:text-graphiteDark opacity-70">{hint}</span>
+                      ) : (
+                        trailingLineFiller(content)
+                      )}
                     </code>
                   </pre>
                 )}
@@ -767,7 +834,7 @@ export function MarkdownEditor({
             ref={previewRef}
             onClick={handlePreviewClick}
             className={MARKDOWN_PROSE_CLASSES}
-            dangerouslySetInnerHTML={{ __html: linkedHtml }}
+            dangerouslySetInnerHTML={{ __html: previewScreenHtml }}
           />
         )}
       </div>
