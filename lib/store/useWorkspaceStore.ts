@@ -596,8 +596,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const newFileHandles: Record<string, FileSystemFileHandle> = {};
 
       // Recursively copies every file and subfolder into the new location,
-      // skipping anything that isn't a recognized note file — matching
-      // what the Explorer tree itself shows.
+      // byte for byte. That includes files Z-Note can't open (PDFs, photos…):
+      // the original folder is removed afterwards, so anything skipped here
+      // would be lost.
       async function copyRecursive(
         srcDir: FileSystemDirectoryHandle,
         destDir: FileSystemDirectoryHandle,
@@ -612,13 +613,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             const childDestDir = await destDir.getDirectoryHandle(name, { create: true });
             await copyRecursive(handle as FileSystemDirectoryHandle, childDestDir, childSrcPath, childDestPath);
           } else {
-            if (!inferType(name)) continue;
             const file = await (handle as FileSystemFileHandle).getFile();
-            const contents = await file.text();
             const newFileHandle = await destDir.getFileHandle(name, { create: true });
             const writable = await newFileHandle.createWritable();
-            await writable.write(contents);
+            await writable.write(file);
             await writable.close();
+            if (!inferType(name)) continue;
             const oldId = compositeId(source.workspaceId, childSrcPath);
             const newId = compositeId(targetWorkspaceId, childDestPath);
             newFileHandles[newId] = newFileHandle;
@@ -627,7 +627,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }
       }
 
-      await copyRecursive(sourceDirHandle, newRootDir, source.path, newRootPath);
+      try {
+        await copyRecursive(sourceDirHandle, newRootDir, source.path, newRootPath);
+      } catch (err) {
+        // The original is untouched; don't leave half a copy next to it.
+        await targetParentDir.removeEntry(finalName, { recursive: true }).catch(() => undefined);
+        throw err;
+      }
 
       // Only remove the original after every file has been copied successfully.
       const sourceParentHandle = sourceEntry.folderHandles[sourceParentPath] ?? sourceEntry.dirHandle;

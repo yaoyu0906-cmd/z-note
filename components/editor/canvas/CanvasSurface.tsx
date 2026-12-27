@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { CanvasElement, CanvasToolId, Point, TableElement, FileLinkElement, ImageElement } from "@/lib/canvas/types";
 import { isPathElement, isTextEditable } from "@/lib/canvas/types";
 import {
@@ -18,7 +18,8 @@ import {
 import { createBoxElement, createPathElement, type CanvasStyle } from "@/lib/canvas/elementFactory";
 import { CanvasElementView } from "@/components/editor/canvas/CanvasElementView";
 import type { CanvasEditorState } from "@/lib/canvas/useCanvasEditorState";
-import type { CanvasSettings } from "@/lib/store/useSettingsStore";
+import { useSettingsStore, type CanvasSettings } from "@/lib/store/useSettingsStore";
+import { paintElement } from "@/lib/editor/themeColors";
 
 const GRID_SIZE = 24;
 const HANDLE_HIT_RADIUS = 8;
@@ -113,6 +114,9 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
     zoomAt,
     setEditingTextId,
   } = state;
+  const light = useSettingsStore((s) => s.themeMode !== "dark");
+  /** What's drawn: default colors as the current theme shows them. */
+  const painted = useMemo(() => (light ? elements.map((el) => paintElement(el, light)) : elements), [elements, light]);
 
   const getScreenPoint = useCallback((e: { clientX: number; clientY: number }): Point => {
     const rect = svgRef.current!.getBoundingClientRect();
@@ -611,7 +615,7 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
         >
           <circle cx={1} cy={1} r={1} className="fill-graphite dark:fill-graphiteDark" opacity={0.35} />
         </pattern>
-        {elements
+        {painted
           .filter((el) => el.type === "arrow")
           .map((el) => (
             <marker
@@ -632,7 +636,7 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
       {gridEnabled && <rect data-zn-ui x={0} y={0} width="100%" height="100%" fill="url(#canvas-grid)" />}
 
       <g data-zn-world transform={`translate(${-camera.x * camera.zoom} ${-camera.y * camera.zoom}) scale(${camera.zoom})`}>
-        {elements.map((el) => (
+        {painted.map((el) => (
           <CanvasElementView
             key={el.id}
             element={el}

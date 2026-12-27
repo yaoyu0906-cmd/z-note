@@ -11,6 +11,8 @@ import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
 import { MoveDestinationList } from "@/components/workspace/MoveDestinationList";
 import { SyncDeleteDialog } from "@/components/workspace/SyncDeleteDialog";
+import { OtherFilesDeleteDialog } from "@/components/workspace/OtherFilesDeleteDialog";
+import { buildWorkspaceTree, collectOtherFiles } from "@/lib/fs/fileSystemAccess";
 import { fileNameProblem } from "@/lib/fileName";
 import { isRouteFor } from "@/lib/noteRoute";
 
@@ -50,6 +52,8 @@ export function FolderContextMenu({
   const [showMoveList, setShowMoveList] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [syncDeleteOpen, setSyncDeleteOpen] = useState(false);
+  /** Waiting for a yes: the files Z-Note can't open, and what deleting means here. */
+  const [otherFilesWarning, setOtherFilesWarning] = useState<{ paths: string[]; confirm: () => Promise<void> } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(name);
   const [renameError, setRenameError] = useState<string | null>(null);
@@ -129,33 +133,52 @@ export function FolderContextMenu({
     else useSyncStore.getState().syncFolder(workspaceId, path);
   }
 
+  /** Files in this folder that Z-Note can't open, read from the disk now:
+   *  the sidebar may be behind what was added outside Z-Note. */
+  async function otherFilesInside(): Promise<string[]> {
+    const handle = useWorkspaceStore.getState().workspaces.find((w) => w.id === workspaceId)?.folderHandles[path];
+    if (!handle) return [];
+    try {
+      return collectOtherFiles(await buildWorkspaceTree(handle, path));
+    } catch {
+      return []; // can't be read: the normal delete confirm still applies
+    }
+  }
+
+  async function deleteLocalFolder() {
+    const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
+    const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
+    await deleteFolder(workspaceId, path);
+    if (wasActiveRoute) router.push("/");
+  }
+
   async function handleDelete() {
     if (synced) {
       setSyncDeleteOpen(true);
       return;
     }
     if (!confirmingDelete) {
-      setConfirmingDelete(true);
+      const paths = await otherFilesInside();
+      if (paths.length > 0) setOtherFilesWarning({ paths, confirm: deleteLocalFolder });
+      else setConfirmingDelete(true);
       return;
     }
-    const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-    const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
-    await deleteFolder(workspaceId, path);
-    if (wasActiveRoute) router.push("/");
+    await deleteLocalFolder();
     onClose();
   }
 
   async function handleSyncDelete(target: "local" | "cloud" | "both") {
     setSyncDeleteOpen(false);
-    if (target === "cloud" || target === "both") {
-      await useSyncStore.getState().unsync(workspaceId, path, true, { deleteCloud: true });
+    const run = async () => {
+      if (target !== "local") await useSyncStore.getState().unsync(workspaceId, path, true, { deleteCloud: true });
+      if (target !== "cloud") await deleteLocalFolder();
+    };
+    const paths = target === "cloud" ? [] : await otherFilesInside();
+    if (paths.length > 0) {
+      setOtherFilesWarning({ paths, confirm: run });
+      return;
     }
-    if (target === "local" || target === "both") {
-      const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
-      const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
-      await deleteFolder(workspaceId, path);
-      if (wasActiveRoute) router.push("/");
-    }
+    await run();
     onClose();
   }
 
@@ -310,6 +333,19 @@ export function FolderContextMenu({
         onClose={() => setSyncDeleteOpen(false)}
         onDelete={handleSyncDelete}
       />
+      {otherFilesWarning && (
+        <OtherFilesDeleteDialog
+          name={name}
+          paths={otherFilesWarning.paths}
+          onClose={onClose}
+          onConfirm={async () => {
+            const { confirm } = otherFilesWarning;
+            setOtherFilesWarning(null);
+            await confirm();
+            onClose();
+          }}
+        />
+      )}
     </div>
   );
 }

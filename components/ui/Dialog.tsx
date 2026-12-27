@@ -8,9 +8,10 @@ interface DialogProps {
   children: ReactNode;
   /** Position near the top like a command palette, vs. centered like a normal modal. */
   placement?: "top" | "center";
+  size?: "sm" | "lg";
 }
 
-export function Dialog({ open, onClose, children, placement = "center" }: DialogProps) {
+export function Dialog({ open, onClose, children, placement = "center", size = "lg" }: DialogProps) {
   useEffect(() => {
     if (!open) return;
     function handleKey(e: KeyboardEvent) {
@@ -33,7 +34,7 @@ export function Dialog({ open, onClose, children, placement = "center" }: Dialog
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-lg border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg"
+        className={`w-full ${size === "sm" ? "max-w-xs" : "max-w-lg"} rounded-lg border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg`}
       >
         {children}
       </div>

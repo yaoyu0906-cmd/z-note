@@ -115,24 +115,30 @@ export interface TreeFolderNode {
   path: string;
   handle: FileSystemDirectoryHandle;
   children: TreeNode[];
+  /** Names of the files right in this folder that Z-Note can't open. */
+  otherFiles: string[];
 }
 
 export type TreeNode = TreeFileNode | TreeFolderNode;
 
 // .z-note-trash: deleted files (lib/localTrash.ts), never listed, searched or synced.
 const IGNORED_ENTRY_NAMES = new Set([".git", ".DS_Store", "node_modules", ".z-note-trash"]);
+// Z-Note's own tags/favorites file (META_FILENAME in metaStore.ts): not one of the user's files.
+const OWN_FILE_NAMES = new Set([".z-note-meta.json"]);
 
 /**
  * Walks a directory recursively, building a full folder/file tree. Files
- * with an unrecognized extension are skipped (same as listNotesInDirectory)
- * but their containing folders are still included so empty/other-content
- * folders remain visible and navigable, like in a real file explorer.
+ * with an unrecognized extension aren't tree nodes (nothing can open them),
+ * only names in their folder's `otherFiles`; their containing folders are
+ * still included so empty/other-content folders remain visible and
+ * navigable, like in a real file explorer.
  */
 export async function buildWorkspaceTree(
   dirHandle: FileSystemDirectoryHandle,
   parentPath = ""
 ): Promise<TreeFolderNode> {
   const children: TreeNode[] = [];
+  const otherFiles: string[] = [];
 
   // @ts-expect-error - async iterator typing varies by TS lib version
   for await (const [name, handle] of dirHandle.entries()) {
@@ -145,6 +151,8 @@ export async function buildWorkspaceTree(
       const type = inferType(name);
       if (type) {
         children.push({ kind: "file", name, path, type, handle: handle as FileSystemFileHandle });
+      } else if (!OWN_FILE_NAMES.has(name)) {
+        otherFiles.push(name);
       }
     }
   }
@@ -155,7 +163,15 @@ export async function buildWorkspaceTree(
     return a.name.localeCompare(b.name);
   });
 
-  return { kind: "folder", name: dirHandle.name, path: parentPath, handle: dirHandle, children };
+  return { kind: "folder", name: dirHandle.name, path: parentPath, handle: dirHandle, children, otherFiles };
+}
+
+/** Paths (relative to the workspace root) of every file in a folder and its
+ *  subfolders that Z-Note can't open, sorted. */
+export function collectOtherFiles(node: TreeFolderNode): string[] {
+  const paths = node.otherFiles.map((name) => (node.path ? `${node.path}/${name}` : name));
+  for (const child of node.children) if (child.kind === "folder") paths.push(...collectOtherFiles(child));
+  return paths.sort((a, b) => a.localeCompare(b));
 }
 
 /** Flattens a tree into the file list shape the rest of the app expects. */

@@ -1,7 +1,7 @@
 "use client";
 
 import { fileNameProblem } from "@/lib/fileName";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import {
   ChevronRight,
@@ -24,7 +24,8 @@ import { IconButton } from "@/components/ui";
 import { FileContextMenu } from "@/components/workspace/FileContextMenu";
 import { FolderContextMenu } from "@/components/workspace/FolderContextMenu";
 import type { Note } from "@/lib/types/note";
-import type { TreeNode } from "@/lib/fs/fileSystemAccess";
+import { collectOtherFiles, type TreeNode } from "@/lib/fs/fileSystemAccess";
+import { OtherFiles } from "@/components/workspace/OtherFiles";
 import { isRouteFor } from "@/lib/noteRoute";
 
 const TYPE_ICON: Record<Note["type"], typeof FileText> = {
@@ -303,6 +304,8 @@ export function FileTree({ workspaceId }: FileTreeProps) {
   // (root included, where parentPath === "").
   const [creating, setCreating] = useState<InlineCreate | null>(null);
   const [rootDragOver, setRootDragOver] = useState(false);
+  const folderTree = workspace?.folderTree;
+  const otherFiles = useMemo(() => (folderTree ? collectOtherFiles(folderTree) : []), [folderTree]);
 
   if (!workspace) return null;
 
@@ -420,10 +423,12 @@ export function FileTree({ workspaceId }: FileTreeProps) {
 
         {workspace.folderTree && workspace.folderTree.children.length === 0 && !creating && (
           <p className="px-3 py-2 text-xs text-graphite dark:text-graphiteDark">
-            This folder is empty. Use the buttons above to add a note or subfolder — or drag one in from
-            another workspace.
+            {otherFiles.length > 0 ? "There are no notes in this folder yet." : "This folder is empty."} Use the
+            buttons above to add a note or subfolder — or drag one in from another workspace.
           </p>
         )}
+
+        {otherFiles.length > 0 && <OtherFiles workspaceId={workspaceId} paths={otherFiles} />}
       </div>
 
       {contextMenu && (

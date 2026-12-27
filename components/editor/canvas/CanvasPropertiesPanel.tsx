@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import {
   AlignLeft, AlignCenter, AlignRight, BringToFront, SendToBack, ChevronUp, ChevronDown,
   Trash2, Maximize2, FolderSearch, Plus, Minus,
@@ -9,7 +8,9 @@ import type { CanvasElement, TableElement, FileLinkElement, ImageElement } from 
 import { isTextEditable } from "@/lib/canvas/types";
 import type { CanvasStyle } from "@/lib/canvas/elementFactory";
 import { CATPPUCCIN_MOCHA_COLORS } from "@/lib/editor/catppuccinMocha";
-import { ColorPicker } from "@/components/editor/ColorPicker";
+import { CustomColorButton } from "@/components/editor/CustomColorButton";
+import { shownColor, storedColor } from "@/lib/editor/themeColors";
+import { useSettingsStore } from "@/lib/store/useSettingsStore";
 
 // Canvas reuses the exact same Catppuccin Mocha palette offered for
 // `.note` text color (see lib/editor/catppuccinMocha.ts), instead of its
@@ -28,13 +29,21 @@ interface CanvasPropertiesPanelProps {
   onRelocateFileLink: (element: FileLinkElement) => void;
 }
 
-function Swatch({ color, active, onClick, title }: { color: string; active: boolean; onClick: () => void; title?: string }) {
+function swatchName(color: string): string {
+  if (color === "transparent") return "None";
+  if (color === "#FFFFFF") return "White";
+  return CATPPUCCIN_MOCHA_COLORS.find((c) => c.hex === color)?.name ?? color;
+}
+
+function Swatch({ color, active, onClick, title }: { color: string; active: boolean; onClick: () => void; title: string }) {
+  // White on the light theme's white panel needs a darker edge to be seen.
+  const edge = color === "#FFFFFF" ? "border-graphite dark:border-lineDark" : "border-line dark:border-lineDark";
   return (
     <button
       onClick={onClick}
-      title={title ?? color}
-      aria-label={title ?? color}
-      className={`h-6 w-6 rounded-full border ${active ? "ring-2 ring-accent dark:ring-accentDark ring-offset-1 ring-offset-white dark:ring-offset-surfaceDark" : "border-line dark:border-lineDark"}`}
+      title={title}
+      aria-label={title}
+      className={`h-6 w-6 rounded-full border ${active ? "ring-2 ring-accent dark:ring-accentDark ring-offset-1 ring-offset-white dark:ring-offset-surfaceDark" : edge}`}
       style={{
         background:
           color === "transparent"
@@ -42,6 +51,32 @@ function Swatch({ color, active, onClick, title }: { color: string; active: bool
             : color,
       }}
     />
+  );
+}
+
+interface SwatchRowProps {
+  /** Default colors to offer, as saved in files. */
+  swatches: string[];
+  /** The color in use, as saved. */
+  value: string;
+  /** Show the defaults the way the light theme draws them. */
+  light: boolean;
+  onPick: (color: string) => void;
+}
+
+/** A row of default colors, as they look in the current theme, with "+" for any other. */
+function SwatchRow({ swatches, value, light, onPick }: SwatchRowProps) {
+  return (
+    <div className="flex flex-wrap gap-1.5 items-center">
+      {swatches.map((c) => (
+        <Swatch key={c} color={shownColor(c, light)} title={swatchName(c)} active={value === c} onClick={() => onPick(c)} />
+      ))}
+      <CustomColorButton
+        color={shownColor(value, light)}
+        active={!swatches.includes(value)}
+        onPick={(hex) => onPick(storedColor(hex, light))}
+      />
+    </div>
   );
 }
 
@@ -61,9 +96,7 @@ export function CanvasPropertiesPanel({
   onViewImageFullscreen,
   onRelocateFileLink,
 }: CanvasPropertiesPanelProps) {
-  const [strokePickerOpen, setStrokePickerOpen] = useState(false);
-  const [fillPickerOpen, setFillPickerOpen] = useState(false);
-  const [tableTextColorPickerOpen, setTableTextColorPickerOpen] = useState(false);
+  const light = useSettingsStore((s) => s.themeMode !== "dark");
 
   const hasSelection = selectedElements.length > 0;
   const single = selectedElements.length === 1 ? selectedElements[0] : null;
@@ -103,7 +136,7 @@ export function CanvasPropertiesPanel({
   }
 
   return (
-    <div className="w-56 shrink-0 border-l border-line dark:border-lineDark bg-white dark:bg-surfaceDark overflow-y-auto zn-scroll p-3 space-y-4">
+    <div data-zn-panel className="w-56 shrink-0 border-l border-line dark:border-lineDark bg-white dark:bg-surfaceDark overflow-y-auto zn-scroll p-3 space-y-4">
       <p className="text-[11px] font-semibold uppercase tracking-wide text-graphite dark:text-graphiteDark">
         {hasSelection ? `${selectedElements.length} selected` : "Style"}
       </p>
@@ -111,49 +144,19 @@ export function CanvasPropertiesPanel({
       {showStroke && (
         <div className="space-y-1.5">
           <p className="text-xs text-graphite dark:text-graphiteDark">Stroke</p>
-          <div className="flex flex-wrap gap-1.5 items-center">
-            {STROKE_SWATCHES.map((c) => (
-              <Swatch key={c} color={c} active={effective.strokeColor === c} onClick={() => patch({ strokeColor: c })} />
-            ))}
-            <button
-              onClick={() => setStrokePickerOpen(true)}
-              title="Custom color"
-              className="h-6 w-6 rounded-full border border-dashed border-graphite dark:border-graphiteDark flex items-center justify-center text-[10px] text-graphite dark:text-graphiteDark"
-            >
-              +
-            </button>
-          </div>
-          <ColorPicker
-            open={strokePickerOpen}
-            onClose={() => setStrokePickerOpen(false)}
-            currentColor={effective.strokeColor}
-            onSelect={(hex) => patch({ strokeColor: hex })}
-            onClear={() => patch({ strokeColor: STROKE_SWATCHES[0] })}
-          />
+          <SwatchRow swatches={STROKE_SWATCHES} value={effective.strokeColor} light={light} onPick={(c) => patch({ strokeColor: c })} />
         </div>
       )}
 
       {showFill && (
         <div className="space-y-1.5">
           <p className="text-xs text-graphite dark:text-graphiteDark">Fill</p>
-          <div className="flex flex-wrap gap-1.5 items-center">
-            {FILL_SWATCHES.map((c) => (
-              <Swatch key={c} color={c} active={effective.fillColor === c} onClick={() => patch({ fillColor: c })} />
-            ))}
-            <button
-              onClick={() => setFillPickerOpen(true)}
-              title="Custom color"
-              className="h-6 w-6 rounded-full border border-dashed border-graphite dark:border-graphiteDark flex items-center justify-center text-[10px] text-graphite dark:text-graphiteDark"
-            >
-              +
-            </button>
-          </div>
-          <ColorPicker
-            open={fillPickerOpen}
-            onClose={() => setFillPickerOpen(false)}
-            currentColor={effective.fillColor}
-            onSelect={(hex) => patch({ fillColor: hex })}
-            onClear={() => patch({ fillColor: "transparent" })}
+          {/* Sticky notes keep their pale paper color in both themes. */}
+          <SwatchRow
+            swatches={FILL_SWATCHES}
+            value={effective.fillColor}
+            light={light && !(hasSelection && selectedElements.every((el) => el.type === "sticky"))}
+            onPick={(c) => patch({ fillColor: c })}
           />
         </div>
       )}
@@ -223,24 +226,11 @@ export function CanvasPropertiesPanel({
       {showTableTextColor && single?.type === "table" && (
         <div className="space-y-1.5">
           <p className="text-xs text-graphite dark:text-graphiteDark">Text color</p>
-          <div className="flex flex-wrap gap-1.5 items-center">
-            {STROKE_SWATCHES.filter((c) => c !== "transparent").map((c) => (
-              <Swatch key={c} color={c} active={single.textColor === c} onClick={() => onElementChange({ textColor: c } as Partial<CanvasElement>)} />
-            ))}
-            <button
-              onClick={() => setTableTextColorPickerOpen(true)}
-              title="Custom color"
-              className="h-6 w-6 rounded-full border border-dashed border-graphite dark:border-graphiteDark flex items-center justify-center text-[10px] text-graphite dark:text-graphiteDark"
-            >
-              +
-            </button>
-          </div>
-          <ColorPicker
-            open={tableTextColorPickerOpen}
-            onClose={() => setTableTextColorPickerOpen(false)}
-            currentColor={single.textColor}
-            onSelect={(hex) => onElementChange({ textColor: hex } as Partial<CanvasElement>)}
-            onClear={() => onElementChange({ textColor: STROKE_SWATCHES[0] } as Partial<CanvasElement>)}
+          <SwatchRow
+            swatches={STROKE_SWATCHES.filter((c) => c !== "transparent")}
+            value={single.textColor}
+            light={light}
+            onPick={(c) => onElementChange({ textColor: c } as Partial<CanvasElement>)}
           />
         </div>
       )}
