@@ -1,3 +1,4 @@
+import { AI_MAINTENANCE_MODE } from "@/lib/ai/maintenance";
 import { HomeGreeting } from "@/components/home/HomeGreeting";
 import { AIChatEntry } from "@/components/ai/AIChatEntry";
 import { RecentNotesGrid } from "@/components/home/RecentNotesGrid";
@@ -9,11 +10,11 @@ export default function HomePage() {
   return (
     <div className="max-w-3xl mx-auto p-8 space-y-8">
       <HomeGreeting />
+      <QuickActions />
       <TemplateCards />
       <RecentNotesGrid />
       <Inbox />
-      <AIChatEntry />
-      <QuickActions />
+      {!AI_MAINTENANCE_MODE && <AIChatEntry />}
     </div>
   );
 }

@@ -26,17 +26,31 @@ import { saveHandleList, getHandleList, ensurePermission } from "@/lib/fs/handle
 import { readWorkspaceMeta, writeWorkspaceMeta, emptyMeta, type WorkspaceMeta } from "@/lib/fs/metaStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
+import { freePath } from "@/lib/fileName";
+import { isBrowserNote, listBrowserNotes, putBrowserNote, removeBrowserNote } from "@/lib/fs/browserNotes";
+import { addRecent, loadRecent, renameRecent, saveRecent, type RecentItem } from "@/lib/recent";
 
 const WORKSPACES_KEY = "open-workspaces";
 
 const WELCOME_HTML = `
   <h1>Welcome to Z-Note</h1>
-  <p>This is your Z-Note workspace. Notes you create live right here on disk, in this folder — nothing leaves your device unless you turn on sync.</p>
-  <p>Press <code>Ctrl+N</code> for a new note, <code>Ctrl+Shift+N</code> for a quick note, and <code>Ctrl+P</code> to search or run a command any time.</p>
+  <p>This is your Z-Note workspace. Notes you create are saved in this folder. Nothing leaves your computer unless you turn on sync.</p>
+  <p>Press <code>Alt+N</code> for a new file, <code>Alt+Q</code> for a quick note, and <code>Ctrl+P</code> to search or run a command any time.</p>
 `;
 
 function sanitizeFileName(name: string): string {
   return name.replace(/[\\/:*?"<>|]/g, "").trim();
+}
+
+const OPEN_FOLDERS_KEY = "z-note-open-folders";
+
+/** Which sidebar folders were open last time, per workspace. */
+function readOpenFolders(): Record<string, Record<string, boolean>> {
+  try {
+    return JSON.parse(localStorage.getItem(OPEN_FOLDERS_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
 }
 
 function newWorkspaceId(): string {
@@ -47,8 +61,8 @@ function newWorkspaceId(): string {
 
 /** Note ids must be globally unique now that several workspaces can be
  *  open at once — composed as "<workspaceId>::<relative path>" for real
- *  on-disk notes. In-memory-only notes (canvas, quick notes with no
- *  folder open yet) keep a plain synthetic id and no workspaceId. */
+ *  on-disk notes. Files made with no folder open (lib/fs/browserNotes.ts)
+ *  keep a plain synthetic id and no workspaceId. */
 function compositeId(workspaceId: string, path: string): string {
   return `${workspaceId}::${path}`;
 }
@@ -110,7 +124,7 @@ async function loadWorkspaceContents(dirHandle: FileSystemDirectoryHandle) {
     name: dirHandle.name,
     folderTree: tree,
     folderHandles,
-    expandedFolders: {},
+    expandedFolders: readOpenFolders()[workspaceId] ?? {},
     favoriteFolders: meta.favoriteFolders,
     cloudKey: meta.cloudKey ?? null,
   };
@@ -145,6 +159,14 @@ async function persistWorkspaceMeta(workspaceId: string | undefined, state: Work
     ...(entry.cloudKey ? { cloudKey: entry.cloudKey } : {}),
   };
   await writeWorkspaceMeta(entry.dirHandle, meta);
+}
+
+/** Writes a no-folder note as it is now to this browser's storage. */
+async function keepInBrowser(noteId: string, state: WorkspaceState) {
+  const note = state.notes.find((n) => n.id === noteId);
+  if (!note || !isBrowserNote(note)) return;
+  const { id, title, type, createdAt } = note;
+  await putBrowserNote({ id, title, type, createdAt, content: state.noteContents[id] ?? "", updatedAt: new Date().toISOString() });
 }
 
 async function persistOpenWorkspaceHandles(state: WorkspaceState) {
@@ -197,7 +219,10 @@ interface WorkspaceState {
    *  go through the same silent writeFile(handle, ...) path every other
    *  note already uses. */
   registerFileHandle: (noteId: string, handle: FileSystemFileHandle) => void;
-  toggleFolder: (workspaceId: string, path: string) => void;
+  /** Opens or closes a folder in the sidebar ("" is the workspace itself). */
+  setFolderOpen: (workspaceId: string, path: string, open: boolean) => void;
+  /** Opens every folder on the way to `path`, so what's in it can be seen. */
+  revealFolder: (workspaceId: string, path: string) => void;
   toggleFolderFavorite: (workspaceId: string, path: string) => void;
   createFolder: (workspaceId: string, parentPath: string, name: string) => Promise<void>;
   /** Moves a single note into a folder — same workspace or a different
@@ -216,8 +241,11 @@ interface WorkspaceState {
   ) => Promise<string | null>;
 
   toggleFavorite: (noteId: string) => void;
-  recentNoteIds: string[];
-  touchRecent: (noteId: string) => void;
+  recent: RecentItem[];
+  touchRecent: (note: Pick<Note, "id" | "title" | "type">) => void;
+  /** A note got a new id (renamed, moved) or name. */
+  renameInRecent: (oldId: string, newId: string, title?: string) => void;
+  forgetRecent: (isGone: (id: string) => boolean) => void;
 
   /** Quick Note: saves the text as "Quick Notes/<first line>.txt" in the
    *  active (or first) folder, never over an existing file. Local only;
@@ -248,7 +276,10 @@ interface WorkspaceState {
   unassignTag: (noteId: string, tagId: string) => void;
   setActiveTagFilter: (tagId: string | null) => void;
 
-  setNoteContent: (noteId: string, content: string) => void;
+  /** For a file kept in this browser, resolves once it's really stored. */
+  setNoteContent: (noteId: string, content: string) => Promise<void>;
+  /** Takes a kept file out of this browser (deleted, or saved elsewhere). */
+  dropBrowserNote: (noteId: string) => Promise<void>;
 }
 
 /** Renamed or moved notes: [[links]] to them in the same folder follow
@@ -267,7 +298,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   tags: [],
   activeTagFilter: null,
   isSupported: isFileSystemAccessSupported(),
-  recentNoteIds: [],
+  recent: [],
 
   addWorkspace: async () => {
     const dirHandle = await pickDirectoryOrCancel({ id: "z-note-workspace" });
@@ -357,6 +388,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   restoreWorkspaces: async () => {
     try {
+      const kept = await listBrowserNotes();
+      set((s) => {
+        const fresh = kept.filter((k) => !s.notes.some((n) => n.id === k.id));
+        return {
+          notes: [
+            ...s.notes,
+            ...fresh.map(({ id, title, type, createdAt, updatedAt }): Note => ({
+              id, title, type, createdAt, updatedAt,
+              path: `${sanitizeFileName(title) || id}.${type}`,
+              tagIds: [],
+              isFavorite: false,
+              hasLocalHandle: false,
+            })),
+          ],
+          noteContents: { ...s.noteContents, ...Object.fromEntries(fresh.map((k) => [k.id, k.content])) },
+        };
+      });
+    } catch (err) {
+      console.error("Couldn't read the files kept in this browser.", err);
+    }
+    try {
       if (!isFileSystemAccessSupported()) return;
       const handles = await getHandleList(WORKSPACES_KEY);
       if (handles.length === 0) return;
@@ -373,15 +425,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
       if (loaded.length === 0) return;
 
-      set({
+      set((s) => ({
         workspaces: loaded.map((l) => l.entry),
         activeWorkspaceId: loaded[0].entry.id,
-        notes: loaded.flatMap((l) => l.notes),
+        // Files that aren't in any folder stay.
+        notes: [...loaded.flatMap((l) => l.notes), ...s.notes.filter((n) => !n.workspaceId)],
         tags: loaded.flatMap((l) => l.tags),
-        fileHandles: Object.assign({}, ...loaded.map((l) => l.fileHandles)),
-        // recentNoteIds stay: cloud or shared notes opened before the
-        // folders finished reopening are still recent.
-      });
+        fileHandles: Object.assign(
+          Object.fromEntries(Object.entries(s.fileHandles).filter(([id]) => !id.includes("::"))),
+          ...loaded.map((l) => l.fileHandles)
+        ),
+      }));
     } catch {
       // Nothing remembered, or permission silently denied — stay with no
       // folder open (the starting state).
@@ -456,12 +510,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await persistWorkspaceMeta(workspaceId, get());
   },
 
-  toggleFolder: (workspaceId, path) =>
+  setFolderOpen: (workspaceId, path, open) => {
     set((s) => ({
       workspaces: s.workspaces.map((w) =>
-        w.id === workspaceId ? { ...w, expandedFolders: { ...w.expandedFolders, [path]: !w.expandedFolders[path] } } : w
+        w.id === workspaceId ? { ...w, expandedFolders: { ...w.expandedFolders, [path]: open } } : w
       ),
-    })),
+    }));
+    const expanded = get().workspaces.find((w) => w.id === workspaceId)?.expandedFolders ?? {};
+    // Only what differs from the start (workspaces open, folders closed)
+    // and still exists, so it doesn't grow forever.
+    const kept = Object.fromEntries(Object.entries(expanded).filter(([p, isOpen]) => isOpen !== (p === "")));
+    try {
+      localStorage.setItem(OPEN_FOLDERS_KEY, JSON.stringify({ ...readOpenFolders(), [workspaceId]: kept }));
+    } catch {
+      // Storage blocked: just not remembered.
+    }
+  },
+
+  revealFolder: (workspaceId, path) => {
+    const isOpen = (p: string) =>
+      get().workspaces.find((w) => w.id === workspaceId)?.expandedFolders[p] ?? p === "";
+    const parts = path ? path.split("/") : [];
+    for (let i = 0; i <= parts.length; i++) {
+      const p = parts.slice(0, i).join("/");
+      if (!isOpen(p)) get().setFolderOpen(workspaceId, p, true);
+    }
+  },
 
   toggleFolderFavorite: (workspaceId, path) => {
     set((s) => ({
@@ -486,11 +560,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!entry) return;
     await getOrCreateNestedDirectory(entry.dirHandle, parentPath ? `${parentPath}/${safeName}` : safeName);
     await get().refreshWorkspace(workspaceId);
-    set((s) => ({
-      workspaces: s.workspaces.map((w) =>
-        w.id === workspaceId ? { ...w, expandedFolders: { ...w.expandedFolders, [parentPath]: true } } : w
-      ),
-    }));
+    get().revealFolder(workspaceId, parentPath);
   },
 
   getFileHandle: (noteId) => get().fileHandles[noteId],
@@ -551,6 +621,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
 
       useTabsStore.getState().renameTabId(noteId, newId, newTitle);
+      get().renameInRecent(noteId, newId, newTitle);
       if (sameWorkspace) rewriteLinksLater(targetWorkspaceId, [{ oldPath: note.path, newPath }]);
       await get().refreshWorkspaceTreeOnly(sourceEntry.id);
       if (targetEntry.id !== sourceEntry.id) await get().refreshWorkspaceTreeOnly(targetEntry.id);
@@ -678,7 +749,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         return { notes, fileHandles, workspaces };
       });
 
-      for (const m of idMap) useTabsStore.getState().renameTabId(m.oldId, m.newId, m.newTitle);
+      for (const m of idMap) {
+        useTabsStore.getState().renameTabId(m.oldId, m.newId, m.newTitle);
+        get().renameInRecent(m.oldId, m.newId, m.newTitle);
+      }
       if (sameWorkspace) rewriteLinksLater(targetWorkspaceId, idMap.map((m) => ({ oldPath: m.oldPath, newPath: m.newPath })));
 
       const workspacesToRefresh = new Set([sourceEntry.id, targetEntry.id]);
@@ -699,10 +773,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     persistWorkspaceMeta(note?.workspaceId, get());
   },
 
-  touchRecent: (noteId) =>
-    set((state) => ({
-      recentNoteIds: [noteId, ...state.recentNoteIds.filter((id) => id !== noteId)].slice(0, 8),
-    })),
+  touchRecent: (note) => updateRecent((list) => addRecent(list, note)),
+  renameInRecent: (oldId, newId, title) => updateRecent((list) => renameRecent(list, oldId, newId, title)),
+  forgetRecent: (isGone) => updateRecent((list) => list.filter((r) => !isGone(r.id))),
 
   addQuickNote: async (text) => {
     const entry = captureWorkspace(get());
@@ -765,7 +838,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const state = get();
     const targetWorkspaceId = workspaceId ?? state.activeWorkspaceId ?? undefined;
     const entry = targetWorkspaceId ? state.workspaces.find((w) => w.id === targetWorkspaceId) : undefined;
-    let path = `${id}.${extension}`;
+    let path = `${sanitizeFileName(title) || id}.${extension}`;
     let hasLocalHandle = false;
     let noteId = id;
 
@@ -785,8 +858,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         noteId = compositeId(entry.id, path);
         set((s) => ({ fileHandles: { ...s.fileHandles, [noteId]: handle } }));
       } catch (err) {
-        console.error("Failed to create file on disk, keeping it in-memory only.", err);
+        console.error("Failed to create file on disk, keeping it in this browser.", err);
       }
+    }
+
+    // No folder: the same "name (2)" rule among the files kept here.
+    const inBrowser = { id: noteId, workspaceId: undefined, hasLocalHandle };
+    if (isBrowserNote(inBrowser)) {
+      const typed = path;
+      path = freePath(typed, get().notes.filter(isBrowserNote).map((n) => n.path));
+      if (path !== typed) title = path.slice(0, path.lastIndexOf("."));
     }
 
     const note: Note = {
@@ -803,6 +884,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     };
     set((s) => ({ notes: [note, ...s.notes.filter((n) => n.id !== noteId)] }));
     if (hasLocalHandle && entry) await get().refreshWorkspace(entry.id);
+    else await keepInBrowser(noteId, get()).catch((err) => console.error("Couldn't keep the file in this browser.", err));
     return note;
   },
 
@@ -813,6 +895,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const entry = note.workspaceId ? state.workspaces.find((w) => w.id === note.workspaceId) : undefined;
 
     let newPath = updates.path ?? note.path;
+    // Kept in this browser: there are no folders to put it in, only a name.
+    if (isBrowserNote(note)) newPath = pathBasename(newPath);
 
     if (note.hasLocalHandle && entry && newPath !== note.path) {
       const oldParentPath = pathDirname(note.path);
@@ -881,9 +965,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         notes,
         fileHandles,
         noteContents,
-        recentNoteIds: s.recentNoteIds.map((id) => (id === noteId ? newId : id)),
       };
     });
+    get().renameInRecent(noteId, newId, newTitle);
+    if (isBrowserNote(note)) {
+      await keepInBrowser(noteId, get()).catch((err) => console.error("Couldn't keep the new name in this browser.", err));
+    }
     if (newId !== noteId) {
       // Carry unsaved edits over to the new id.
       useDraftStore.setState((d) => {
@@ -951,9 +1038,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         notes: s.notes.filter((n) => n.id !== noteId),
         fileHandles,
-        recentNoteIds: s.recentNoteIds.filter((id) => id !== noteId),
       };
     });
+    get().forgetRecent((id) => id === noteId);
+    if (isBrowserNote(note)) await get().dropBrowserNote(noteId);
     useTabsStore.getState().closeTabsMatching((id) => id === noteId);
     useDraftStore.getState().clear(noteId);
 
@@ -995,7 +1083,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         notes: s.notes.filter((n) => !removedIds.has(n.id)),
         fileHandles,
-        recentNoteIds: s.recentNoteIds.filter((id) => !removedIds.has(id)),
         workspaces: s.workspaces.map((w) =>
           w.id === workspaceId
             ? { ...w, favoriteFolders: w.favoriteFolders.filter((p) => p !== path && !p.startsWith(`${path}/`)) }
@@ -1003,6 +1090,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         ),
       };
     });
+    get().forgetRecent((id) => removedIds.has(id));
     useTabsStore.getState().closeTabsMatching((id) => removedIds.has(id));
     removedIds.forEach((id) => useDraftStore.getState().clear(id));
 
@@ -1093,6 +1181,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setActiveTagFilter: (tagId) => set({ activeTagFilter: tagId }),
 
-  setNoteContent: (noteId, content) =>
-    set((s) => ({ noteContents: { ...s.noteContents, [noteId]: content } })),
+  setNoteContent: async (noteId, content) => {
+    set((s) => ({ noteContents: { ...s.noteContents, [noteId]: content } }));
+    await keepInBrowser(noteId, get());
+  },
+
+  dropBrowserNote: async (noteId) => {
+    set((s) => {
+      const noteContents = { ...s.noteContents };
+      delete noteContents[noteId];
+      return { notes: s.notes.filter((n) => n.id !== noteId), noteContents };
+    });
+    await removeBrowserNote(noteId).catch((err) => console.error("Couldn't remove the browser copy.", err));
+  },
 }));
+
+/** What was remembered is read the first time it's needed in a browser
+ *  (never while the page is made on the server), before anything is added. */
+let recentLoaded = false;
+export function updateRecent(change: (list: RecentItem[]) => RecentItem[]) {
+  const list = recentLoaded ? useWorkspaceStore.getState().recent : loadRecent();
+  recentLoaded = true;
+  const next = change(list);
+  useWorkspaceStore.setState({ recent: next });
+  saveRecent(next);
+}

@@ -18,7 +18,7 @@ interface UnsavedChangesDialogProps {
  *  closing/reloading the whole page), which can't be customized like this. */
 export function UnsavedChangesDialog({ open, name, saving, onSave, onDiscard, onCancel }: UnsavedChangesDialogProps) {
   return (
-    <Dialog open={open} onClose={onCancel}>
+    <Dialog open={open} onClose={onCancel} label={`Save changes to “${name}”?`}>
       <div className="p-4 space-y-3">
         <div>
           <h2 className="text-sm font-semibold text-ink dark:text-inkDark">Save changes to “{name}”?</h2>

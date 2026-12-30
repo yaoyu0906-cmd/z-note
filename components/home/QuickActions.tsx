@@ -1,51 +1,44 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { FolderPlus } from "lucide-react";
+import { FolderInput, Plus } from "lucide-react";
 import { Button } from "@/components/ui";
-import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useUIStore } from "@/lib/store/useUIStore";
+import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { useFolderSupport } from "@/lib/useFolderSupport";
 
 export function QuickActions() {
-  const addWorkspace = useWorkspaceStore((s) => s.addWorkspace);
-  const addDefaultWorkspace = useWorkspaceStore((s) => s.addDefaultWorkspace);
-  const hasWorkspace = useWorkspaceStore((s) => s.workspaces.length > 0);
+  const { addWorkspace, addDefaultWorkspace } = useWorkspaceStore.getState();
+  // Not before the folders from last time are back: this would flash.
+  const noFolder = useWorkspaceStore((s) => s.workspaces.length === 0 && !s.restoring);
   const openNewFileDialog = useUIStore((s) => s.openNewFileDialog);
-
-  // Detect File System Access support after mount to avoid SSR/hydration mismatch.
-  // SSR renders with isSupported = false; after mount, we detect the real value.
-  const [isSupported, setIsSupported] = useState(false);
-  useEffect(() => {
-    setIsSupported(typeof window !== "undefined" && "showDirectoryPicker" in window);
-  }, []);
+  const canOpenFolders = useFolderSupport();
 
   return (
     <div className="space-y-3">
-      {!hasWorkspace && isSupported && (
-        <div className="flex items-center justify-between gap-3 rounded-md border border-line dark:border-lineDark bg-accentSoft dark:bg-accentSoftDark px-4 py-3">
-          <div className="flex items-center gap-2 text-sm text-ink dark:text-inkDark">
-            <FolderPlus size={16} className="text-accent dark:text-accentDark shrink-0" />
-            First time here? Set up a Z-Note folder on your Desktop.
-          </div>
-          <Button variant="primary" size="sm" onClick={() => addDefaultWorkspace()}>
-            Set up my folder
-          </Button>
-        </div>
-      )}
-
       <div className="flex gap-2">
-        <Button variant="primary" onClick={() => openNewFileDialog()}>
-          Create New
+        <Button variant="primary" onClick={() => openNewFileDialog()} className="zn-new group">
+          <Plus size={15} className="transition-transform duration-200 ease-out group-hover:rotate-90" />
+          New file
         </Button>
-        <Button
-          variant="secondary"
-          onClick={() => addWorkspace()}
-          disabled={!isSupported}
-          title={isSupported ? undefined : "File System Access requires Chrome or Edge"}
-        >
-          Open Folder
+        <Button variant="secondary" onClick={() => void addWorkspace()} disabled={!canOpenFolders}>
+          <FolderInput size={15} />
+          Open a folder
         </Button>
       </div>
+      {noFolder && (
+        <p className="text-[13px] text-graphite dark:text-graphiteDark">
+          {canOpenFolders ? (
+            <>
+              No folder yet?{" "}
+              <button type="button" onClick={() => void addDefaultWorkspace()} className="text-accent hover:underline dark:text-accentDark">
+                Make a Z-Note folder on this computer
+              </button>
+            </>
+          ) : (
+            "Opening folders needs Chrome or Edge on a computer. Files you make here are kept in this browser."
+          )}
+        </p>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Columns2, X } from "lucide-react";
 import { useTabsStore } from "@/lib/store/useTabsStore";
@@ -8,16 +8,35 @@ import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
 import { useUIStore } from "@/lib/store/useUIStore";
+import { useCloseTab } from "@/lib/useCloseTab";
+import { useActiveNoteId } from "@/lib/useOpenNote";
+import { useShortcutKeys } from "@/lib/keyboard/useShortcutKeys";
 import { IconButton } from "@/components/ui";
 import { UnsavedChangesDialog } from "@/components/layout/UnsavedChangesDialog";
 
 export function TabBar() {
   const router = useRouter();
-  const { tabs, activeTabByPane, setActiveTab, closeTab, isSplit, toggleSplit } = useTabsStore();
+  const activeId = useActiveNoteId();
+  const { tabs, setActiveTab, isSplit, toggleSplit } = useTabsStore();
+  const finishCloseTab = useCloseTab();
+  const barRef = useRef<HTMLDivElement>(null);
+  const activeTabRef = useRef<HTMLDivElement>(null);
   const notes = useWorkspaceStore((s) => s.notes);
   const pendingClose = useUIStore((s) => s.pendingTabClose);
   const setPendingClose = useUIStore((s) => s.setPendingTabClose);
   const [saving, setSaving] = useState(false);
+  const splitKeys = useShortcutKeys("split-editor");
+  const closeKeys = useShortcutKeys("close-tab");
+
+  // With more tabs than fit, keep the open one in view, also when the bar
+  // gets narrower.
+  useEffect(() => {
+    const show = () => activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    show();
+    const watch = new ResizeObserver(show);
+    if (barRef.current) watch.observe(barRef.current);
+    return () => watch.disconnect();
+  }, [activeId, tabs.length]);
 
   function openTab(tabId: string, type: string) {
     setActiveTab(tabId);
@@ -25,25 +44,7 @@ export function TabBar() {
     router.push(`${base}/${encodeURIComponent(tabId)}`);
   }
 
-  function finishCloseTab(tabId: string) {
-    const wasActive = activeTabByPane.primary === tabId;
-    closeTab(tabId);
-    useDraftStore.getState().clear(tabId);
-    if (!wasActive) return;
-
-    const { tabs: remaining, activeTabByPane: nextActive } = useTabsStore.getState();
-    if (remaining.length === 0) {
-      router.push("/");
-      return;
-    }
-    const nextTab = remaining.find((t) => t.id === nextActive.primary);
-    if (nextTab) {
-      router.push(`${nextTab.type === "canvas" ? "/canvas" : "/note"}/${encodeURIComponent(nextTab.id)}`);
-    }
-  }
-
-  function requestCloseTab(e: React.MouseEvent, tabId: string, type: string, label: string) {
-    e.stopPropagation();
+  function requestCloseTab(tabId: string, type: string, label: string) {
     const tab = tabs.find((t) => t.id === tabId);
     if (tab?.isDirty) {
       setPendingClose({ id: tabId, type, label });
@@ -83,30 +84,40 @@ export function TabBar() {
 
   return (
     <div className="flex items-center border-b border-line dark:border-lineDark bg-white dark:bg-surfaceDark px-1">
-      <div className="flex flex-1 overflow-x-auto zn-scroll">
+      <div ref={barRef} className="flex min-w-0 flex-1 overflow-x-auto zn-scroll">
         {tabs.map((tab) => {
-          const active = activeTabByPane.primary === tab.id;
+          const active = activeId === tab.id;
           const label = notes.find((n) => n.id === tab.id)?.title ?? tab.title;
           return (
             <div
               key={tab.id}
-              onClick={() => openTab(tab.id, tab.type)}
-              className={`group flex items-center gap-2 px-3 py-2 text-sm border-r border-line dark:border-lineDark cursor-pointer whitespace-nowrap ${
+              ref={active ? activeTabRef : undefined}
+              className={`group flex shrink-0 items-center border-r border-line pr-1.5 text-sm dark:border-lineDark ${
                 active
                   ? "bg-accentSoft dark:bg-accentSoftDark text-accent dark:text-accentDark"
                   : "text-graphite dark:text-graphiteDark hover:bg-paper dark:hover:bg-paperDark"
               }`}
             >
-              <span className="truncate max-w-[140px]">{label}</span>
-              {tab.isSaving ? (
-                <span className="h-1.5 w-1.5 rounded-full bg-yellow-500" title="Saving…" />
-              ) : (
-                tab.isDirty && <span className="h-1.5 w-1.5 rounded-full bg-green-500" title="Unsaved changes" />
-              )}
               <button
-                onClick={(e) => requestCloseTab(e, tab.id, tab.type, label)}
-                className="opacity-0 group-hover:opacity-100 text-graphite dark:text-graphiteDark hover:text-ink dark:hover:text-inkDark"
+                type="button"
+                onClick={() => openTab(tab.id, tab.type)}
+                aria-current={active ? "page" : undefined}
+                className="flex items-center gap-2 whitespace-nowrap rounded py-2 pl-3 pr-1 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent dark:focus-visible:ring-accentDark"
+              >
+                <span className="truncate max-w-[140px]" data-tip-cut={label}>{label}</span>
+                {tab.isSaving ? (
+                  <span className="h-1.5 w-1.5 rounded-full bg-yellow-500" data-tip="Saving…" />
+                ) : (
+                  tab.isDirty && <span className="h-1.5 w-1.5 rounded-full bg-green-500" data-tip="Unsaved changes" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => requestCloseTab(tab.id, tab.type, label)}
+                className="flex h-5 w-5 items-center justify-center rounded opacity-0 outline-none hover:text-ink focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent group-hover:opacity-100 text-graphite dark:text-graphiteDark dark:hover:text-inkDark dark:focus-visible:ring-accentDark"
                 aria-label={`Close ${label}`}
+                data-tip="Close"
+                data-keys={active ? closeKeys : undefined}
               >
                 <X size={13} />
               </button>
@@ -117,7 +128,7 @@ export function TabBar() {
           <div className="px-3 py-2 text-sm text-graphite dark:text-graphiteDark">No tabs open</div>
         )}
       </div>
-      <IconButton label="Split editor" active={isSplit} onClick={toggleSplit}>
+      <IconButton label="Split the editor" shortcut={splitKeys} active={isSplit} onClick={toggleSplit}>
         <Columns2 size={15} />
       </IconButton>
 

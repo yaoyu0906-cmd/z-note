@@ -17,7 +17,9 @@ export function Avatar({ name, avatarUrl, color, size = 22, title }: AvatarProps
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   return (
     <span
-      title={title ?? name}
+      role="img"
+      aria-label={title ?? name}
+      data-tip={title ?? name}
       className="relative inline-flex shrink-0 items-center justify-center rounded-full bg-paper dark:bg-paperDark text-[10px] font-semibold text-ink dark:text-inkDark overflow-hidden"
       style={{ width: size, height: size, boxShadow: `0 0 0 2px ${color}` }}
     >

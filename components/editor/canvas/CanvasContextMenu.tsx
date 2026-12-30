@@ -1,8 +1,7 @@
 "use client";
 
-import { useFitOnScreen } from "@/lib/useFitOnScreen";
-import { useEffect, useRef } from "react";
-import { Copy, ClipboardPaste, Trash2, BringToFront, SendToBack, ChevronUp, ChevronDown } from "lucide-react";
+import { BoxSelect, Copy, CopyPlus, ClipboardPaste, Trash2, BringToFront, SendToBack, ChevronUp, ChevronDown } from "lucide-react";
+import { Menu, MenuItem, MenuSeparator } from "@/components/ui";
 
 interface CanvasContextMenuProps {
   position: { x: number; y: number };
@@ -29,76 +28,31 @@ export function CanvasContextMenu({
   onCopy,
   onPaste,
 }: CanvasContextMenuProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const fitStyle = useFitOnScreen(ref, position);
-
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
-    }
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("mousedown", handleClick);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handleClick);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [onClose]);
-
-  const item = "w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark";
-  const itemDisabled = "w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-graphite dark:text-graphiteDark opacity-50 cursor-not-allowed";
+  const then = (act: () => void) => () => {
+    act();
+    onClose();
+  };
 
   return (
-    <div
-      ref={ref}
-      style={fitStyle}
-      className="fixed z-50 w-48 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5"
-    >
+    <Menu position={position} onClose={onClose} className="w-48">
       {hasSelection ? (
         <>
-          <button onClick={() => { onCopy(); onClose(); }} className={item}>
-            <Copy size={14} /> Copy
-          </button>
-          <button onClick={() => { onDuplicate(); onClose(); }} className={item}>
-            <Copy size={14} /> Duplicate
-          </button>
-          <div className="my-1 border-t border-line dark:border-lineDark" />
-          <button onClick={() => { onReorder("front"); onClose(); }} className={item}>
-            <BringToFront size={14} /> Bring to front
-          </button>
-          <button onClick={() => { onReorder("forward"); onClose(); }} className={item}>
-            <ChevronUp size={14} /> Bring forward
-          </button>
-          <button onClick={() => { onReorder("backward"); onClose(); }} className={item}>
-            <ChevronDown size={14} /> Send backward
-          </button>
-          <button onClick={() => { onReorder("back"); onClose(); }} className={item}>
-            <SendToBack size={14} /> Send to back
-          </button>
-          <div className="my-1 border-t border-line dark:border-lineDark" />
-          <button
-            onClick={() => { onDelete(); onClose(); }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-          >
-            <Trash2 size={14} /> Delete
-          </button>
+          <MenuItem icon={Copy} onClick={then(onCopy)}>Copy</MenuItem>
+          <MenuItem icon={CopyPlus} onClick={then(onDuplicate)}>Duplicate</MenuItem>
+          <MenuSeparator />
+          <MenuItem icon={BringToFront} onClick={then(() => onReorder("front"))}>Bring to front</MenuItem>
+          <MenuItem icon={ChevronUp} onClick={then(() => onReorder("forward"))}>Bring forward</MenuItem>
+          <MenuItem icon={ChevronDown} onClick={then(() => onReorder("backward"))}>Send backward</MenuItem>
+          <MenuItem icon={SendToBack} onClick={then(() => onReorder("back"))}>Send to back</MenuItem>
+          <MenuSeparator />
+          <MenuItem icon={Trash2} warn onClick={then(onDelete)}>Delete</MenuItem>
         </>
       ) : (
         <>
-          <button onClick={() => { onSelectAll(); onClose(); }} className={item}>
-            Select all
-          </button>
-          <button
-            onClick={() => { if (canPaste) { onPaste(); onClose(); } }}
-            className={canPaste ? item : itemDisabled}
-            disabled={!canPaste}
-          >
-            <ClipboardPaste size={14} /> Paste
-          </button>
+          <MenuItem icon={BoxSelect} onClick={then(onSelectAll)}>Select all</MenuItem>
+          <MenuItem icon={ClipboardPaste} onClick={then(onPaste)} disabled={!canPaste}>Paste</MenuItem>
         </>
       )}
-    </div>
+    </Menu>
   );
 }

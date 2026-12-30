@@ -3,16 +3,16 @@ import type { Page } from "@playwright/test";
 /**
  * Creates a brand-new Canvas note and waits for the editor to mount.
  * Deliberately doesn't open any workspace folder first — createNote()
- * falls back to an in-memory note when no workspace is open (see
+ * keeps it in the browser when no workspace is open (see
  * lib/store/useWorkspaceStore.ts), so this never needs real File System
  * Access permission and works headless.
  */
 export async function createCanvasNote(page: Page) {
   await page.goto("/");
-  await page.getByLabel("New file").click();
-  await page.getByText("Canvas", { exact: true }).click();
-  await page.getByPlaceholder("Title").fill(`Canvas Test ${Date.now()}`);
-  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("complementary").getByRole("button", { name: "New file" }).click();
+  await page.getByRole("button", { name: "Canvas" }).click();
+  await page.getByPlaceholder("Name").fill(`Canvas Test ${Date.now()}`);
+  await page.getByRole("button", { name: "Create", exact: true }).click();
   await page.locator("[data-canvas-surface]").waitFor({ state: "visible" });
 }
 

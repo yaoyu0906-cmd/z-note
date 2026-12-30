@@ -64,7 +64,7 @@ export function AccountMenu() {
   const initial = (user?.email ?? "U").charAt(0).toUpperCase();
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative flex">
       <IconButton label="Account" onClick={() => setOpen((v) => !v)}>
         <AvatarGlyph avatarUrl={user?.avatarUrl ?? null} initial={initial} />
       </IconButton>
@@ -151,7 +151,7 @@ export function AccountMenu() {
               </button>
               {status === "unavailable" && (
                 <p className="px-3 pt-1 text-[11px] text-graphite dark:text-graphiteDark">
-                  Cloud sync isn't set up for this instance.
+                  The cloud isn&apos;t available here.
                 </p>
               )}
             </>

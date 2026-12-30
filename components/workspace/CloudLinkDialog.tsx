@@ -28,7 +28,7 @@ export function CloudLinkDialog() {
 
   // No dismissing by Escape/backdrop: this folder can't sync until it's answered.
   return (
-    <Dialog open={prompt !== null} onClose={() => {}}>
+    <Dialog label="Same folder as in your cloud?" open={prompt !== null} onClose={() => {}}>
       {prompt && (
         <div className="p-5">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-ink dark:text-inkDark">
@@ -48,7 +48,7 @@ export function CloudLinkDialog() {
               Keep separate
             </Button>
             <Button variant="primary" onClick={() => answer(true)} disabled={busy}>
-              Same folder — link them
+              Same folder, link them
             </Button>
           </div>
         </div>

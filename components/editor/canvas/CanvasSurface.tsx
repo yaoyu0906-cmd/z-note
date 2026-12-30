@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CanvasElement, CanvasToolId, Point, TableElement, FileLinkElement, ImageElement } from "@/lib/canvas/types";
 import { isPathElement, isTextEditable } from "@/lib/canvas/types";
 import {
@@ -527,7 +527,7 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
   );
 
   const handleWheel = useCallback(
-    (e: React.WheelEvent<SVGSVGElement>) => {
+    (e: WheelEvent) => {
       e.preventDefault();
       const screen = getScreenPoint(e);
       // Wheel always zooms now — panning is done by dragging empty space
@@ -542,6 +542,17 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
     },
     [getScreenPoint, zoomAt]
   );
+  // React's onWheel can't stop the page from scrolling or zooming too; a
+  // listener added with passive: false can.
+  const wheelRef = useRef(handleWheel);
+  wheelRef.current = handleWheel;
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (e: WheelEvent) => wheelRef.current(e);
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    return () => svg.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent<SVGSVGElement>) => {
@@ -592,14 +603,13 @@ export function CanvasSurface({ state, settings, readOnly, onContextMenu, onOpen
     <svg
       ref={svgRef}
       data-canvas-surface
-      className="w-full h-full touch-none select-none"
+      className="w-full h-full touch-none select-none outline-none"
       style={{ cursor }}
       tabIndex={0}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onDoubleClick={handleDoubleClick}
-      onWheel={handleWheel}
       onContextMenu={handleContextMenu}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}

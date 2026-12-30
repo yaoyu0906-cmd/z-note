@@ -7,4 +7,4 @@
  * id and its content gets reloaded from disk instead.
  */
 export const SCRATCH_PAD_NOTE_ID = "scratchpad";
-export const SCRATCH_PAD_TITLE = "Scratch Pad";
+export const SCRATCH_PAD_TITLE = "Scratch pad";

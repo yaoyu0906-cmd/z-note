@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { ShareTarget } from "@/lib/collab/shareTarget";
+import type { NewFilePlace, SidebarTab } from "@/lib/newFilePlace";
 
 interface UIState {
   /** The item whose Share dialog is open, when opened from a right-click
@@ -16,6 +17,18 @@ interface UIState {
 
   sidebarCollapsed: boolean;
   toggleSidebar: () => void;
+  sidebarTab: SidebarTab;
+  setSidebarTab: (tab: SidebarTab) => void;
+
+  /** The folders last used on this computer and in the cloud: new files go
+   *  there (lib/useNewFilePlace.ts works out the one that counts now). */
+  localPlace: { workspaceId: string; folderPath: string } | null;
+  cloudPlace: { group: string; folderPath: string } | null;
+  rememberPlace: (place: NewFilePlace) => void;
+
+  /** Where the sidebar is asking for a new folder's name. */
+  namingFolderIn: NewFilePlace | null;
+  setNamingFolderIn: (place: NewFilePlace | null) => void;
 
   aiPanelOpen: boolean;
   setAIPanelOpen: (open: boolean) => void;
@@ -29,23 +42,20 @@ interface UIState {
   aiPanelRequestId: number;
   askAI: (prompt: string) => void;
 
-  /** null = closed. workspaceId null means "use the active workspace" —
-   *  used by the global "+" (Sidebar/Command Palette/shortcut), which
-   *  isn't scoped to any one Explorer section. Explorer-driven opens
-   *  always pass a concrete workspaceId + folderPath. */
-  newFileDialogTarget: { workspaceId: string | null; folderPath: string } | null;
-  openNewFileDialog: (target?: { workspaceId: string | null; folderPath: string }) => void;
+  /** null = closed. "default" starts at the place shown in the sidebar. */
+  newFileDialogTarget: NewFilePlace | "default" | null;
+  openNewFileDialog: (place?: NewFilePlace) => void;
   closeNewFileDialog: () => void;
 
   /** A tab close is pending confirmation because it has unsaved changes —
-   *  shared so both the tab bar's close button and the Ctrl+W shortcut
+   *  shared so both the tab bar's close button and the Close tab shortcut
    *  can trigger the same dialog instead of each needing their own copy
    *  of this state. */
   pendingTabClose: { id: string; type: string; label: string } | null;
   setPendingTabClose: (value: { id: string; type: string; label: string } | null) => void;
 
-  /** A note to open with the cursor at the end of its text (the home
-   *  page's Daily Note / To-do cards), consumed by the editor once the
+  /** A note to open with the cursor at the end of its text (a new
+   *  file, or the home page's Daily Note / To-do cards), consumed by the editor once the
    *  file's content has loaded. */
   focusAtEndNoteId: string | null;
   requestFocusAtEnd: (noteId: string) => void;
@@ -66,6 +76,19 @@ export const useUIStore = create<UIState>((set) => ({
   sidebarCollapsed: false,
   toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
 
+  sidebarTab: "local",
+  setSidebarTab: (sidebarTab) => set({ sidebarTab }),
+
+  localPlace: null,
+  cloudPlace: null,
+  rememberPlace: (place) => {
+    if (place.kind === "local") set({ localPlace: { workspaceId: place.workspaceId, folderPath: place.folderPath } });
+    if (place.kind === "cloud" && place.group) set({ cloudPlace: { group: place.group, folderPath: place.folderPath } });
+  },
+
+  namingFolderIn: null,
+  setNamingFolderIn: (namingFolderIn) => set({ namingFolderIn }),
+
   aiPanelOpen: false,
   setAIPanelOpen: (aiPanelOpen) => set({ aiPanelOpen }),
 
@@ -75,8 +98,7 @@ export const useUIStore = create<UIState>((set) => ({
     set((state) => ({ aiPanelOpen: true, pendingAIPrompt: prompt, aiPanelRequestId: state.aiPanelRequestId + 1 })),
 
   newFileDialogTarget: null,
-  openNewFileDialog: (target) =>
-    set({ newFileDialogTarget: target ?? { workspaceId: null, folderPath: "" } }),
+  openNewFileDialog: (place) => set({ newFileDialogTarget: place ?? "default" }),
   closeNewFileDialog: () => set({ newFileDialogTarget: null }),
 
   pendingTabClose: null,

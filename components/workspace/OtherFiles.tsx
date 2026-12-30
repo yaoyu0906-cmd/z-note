@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, ChevronRight, File } from "lucide-react";
+import { File } from "lucide-react";
+import { Fold } from "@/components/ui";
+import { TreeHint, TreeRow } from "@/components/workspace/TreeRow";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { pathBasename, pathDirname } from "@/lib/fs/fileSystemAccess";
 
@@ -14,55 +16,50 @@ interface OtherFilesProps {
   paths: string[];
 }
 
-/** The grey row under a folder's notes: the files that are really in there
- *  but that Z-Note can't open. Folded into one row until pressed. */
+/** The last row under a workspace's notes: the files that are really in
+ *  there but that Z-Note can't open. Closed until pressed. */
 export function OtherFiles({ workspaceId, paths }: OtherFilesProps) {
   const [open, setOpen] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  const Chevron = open ? ChevronDown : ChevronRight;
 
   return (
-    <div className="mt-1 border-t border-line dark:border-lineDark pt-1">
-      <button
-        aria-expanded={open}
-        onClick={() => {
+    <div>
+      <TreeRow
+        depth={1}
+        kind="section"
+        icon={File}
+        label="Other files"
+        open={open}
+        onPress={() => {
           setRefused(null);
           setOpen(!open);
           // Files may have been added or removed outside Z-Note.
           if (!open) void useWorkspaceStore.getState().refreshWorkspace(workspaceId);
         }}
-        className="w-full flex items-center gap-1 px-1 py-1 text-sm text-left rounded-sm bg-line/50 dark:bg-lineDark/60 text-graphite dark:text-graphiteDark hover:bg-line dark:hover:bg-lineDark"
-      >
-        <Chevron size={13} className="shrink-0" />
-        <span className="flex-1 truncate">Other files</span>
-        <span className="pr-1 text-xs tabular-nums">{paths.length}</span>
-      </button>
-
-      {open && (
-        <ul className="max-h-60 overflow-y-auto zn-scroll">
+        badge={<span className="text-xs tabular-nums text-graphite dark:text-graphiteDark">{paths.length}</span>}
+      />
+      <Fold open={open}>
+        <div className="max-h-60 overflow-y-auto zn-scroll">
           {paths.slice(0, MAX_ROWS).map((path) => (
-            <li key={path}>
-              <button
-                title={path}
-                onClick={() => setRefused(refused === path ? null : path)}
-                className="w-full flex items-center gap-2 py-1 pl-6 pr-2 text-sm text-left rounded-sm text-graphite dark:text-graphiteDark hover:bg-line/50 dark:hover:bg-lineDark/60"
-              >
-                <File size={14} className="shrink-0" />
-                <span className="truncate">{pathBasename(path)}</span>
-                {pathDirname(path) && <span className="ml-auto max-w-[45%] shrink-0 truncate text-xs">{pathDirname(path)}</span>}
-              </button>
+            <div key={path}>
+              <TreeRow
+                depth={2}
+                kind="section"
+                icon={File}
+                label={pathBasename(path)}
+                tip={pathDirname(path) ? path : undefined}
+                onPress={() => setRefused(refused === path ? null : path)}
+              />
               {refused === path && (
-                <p role="status" className="pl-[46px] pr-2 pb-1 text-xs text-graphite dark:text-graphiteDark">
-                  Unable to open this kind of file.
-                </p>
+                <div role="status">
+                  <TreeHint depth={3}>Z-Note can&apos;t open this kind of file.</TreeHint>
+                </div>
               )}
-            </li>
+            </div>
           ))}
-          {paths.length > MAX_ROWS && (
-            <li className="pl-6 pr-2 py-1 text-xs text-graphite dark:text-graphiteDark">and {paths.length - MAX_ROWS} more</li>
-          )}
-        </ul>
-      )}
+          {paths.length > MAX_ROWS && <TreeHint depth={2}>and {paths.length - MAX_ROWS} more</TreeHint>}
+        </div>
+      </Fold>
     </div>
   );
 }

@@ -28,7 +28,7 @@ export function SplitPane() {
   );
 
   if (remote.loading) return message(remote.isShared ? "Loading shared note…" : "Loading from the cloud…");
-  if (remote.unavailable) return message(remote.error ?? "This file isn't available — it may have been removed from the cloud.");
+  if (remote.unavailable) return message(remote.error ?? "This file isn't available. It may have been removed from the cloud.");
   if (!remote.note) return message("Select a tab for the second pane.");
 
   return <NoteEditorRouter note={remote.note} />;

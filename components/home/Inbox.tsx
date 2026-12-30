@@ -59,11 +59,11 @@ export function Inbox() {
   return (
     <div className="rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark">
       <div className="flex items-center justify-between px-3 py-2 border-b border-line dark:border-lineDark">
-        <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-graphite dark:text-graphiteDark">
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-ink dark:text-inkDark">
           <InboxIcon size={13} />
           Inbox
           {unread > 0 && (
-            <span className="ml-1 rounded-full bg-accent dark:bg-accentDark px-1.5 text-[10px] leading-4 text-white dark:text-surfaceDark normal-case tracking-normal">
+            <span className="ml-1 rounded-full bg-accent dark:bg-accentDark px-1.5 text-[10px] leading-4 text-white dark:text-surfaceDark">
               {unread}
             </span>
           )}
@@ -93,7 +93,7 @@ export function Inbox() {
                   <span className={n.read ? "opacity-75" : ""}>{text}</span>
                   <span className="block text-[11px] text-graphite dark:text-graphiteDark mt-0.5">
                     {timeAgo(n.created_at)}
-                    {openable && n.resource_type === "folder" && " · find it under Shared in the sidebar"}
+                    {openable && n.resource_type === "folder" && ". Find it in the Shared tab."}
                   </span>
                 </button>
                 {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent dark:bg-accentDark" aria-label="Unread" />}

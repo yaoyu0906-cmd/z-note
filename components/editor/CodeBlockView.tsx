@@ -2,7 +2,7 @@
 
 import { NodeViewWrapper, NodeViewContent, type NodeViewProps } from "@tiptap/react";
 import { X } from "lucide-react";
-import { CODE_LANGUAGES } from "@/lib/editor/extensions/codeBlock";
+import { CODE_LANGUAGES, CODE_LANGUAGE_NAMES } from "@/lib/editor/extensions/codeBlock";
 import { Select } from "@/components/ui/Select";
 
 export function CodeBlockView({ node, updateAttributes, deleteNode }: NodeViewProps) {
@@ -13,7 +13,7 @@ export function CodeBlockView({ node, updateAttributes, deleteNode }: NodeViewPr
   // this file import each other (the extension renders this view; this
   // view reads the extension's language list), and evaluating this at
   // module load time hit a temporal-dead-zone error during that cycle.
-  const languageOptions = CODE_LANGUAGES.map((lang) => ({ value: lang, label: lang }));
+  const languageOptions = CODE_LANGUAGES.map((lang) => ({ value: lang, label: CODE_LANGUAGE_NAMES[lang] ?? lang }));
 
   return (
     <NodeViewWrapper className="code-block-view not-prose rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark overflow-hidden my-3">

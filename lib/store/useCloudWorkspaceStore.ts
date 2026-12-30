@@ -58,6 +58,9 @@ interface CloudWorkspaceState {
    *  same-named groups, so other lists (Move to, Trash) match it. */
   shownLabels: Record<string, string>;
   setShownLabels: (labels: Record<string, string>) => void;
+  /** Every folder per cloud group, in the order the Cloud tab lists them;
+   *  null until the list has loaded. */
+  groupFolders: Record<string, string[]> | null;
 }
 
 /** The label for a cloud group: its stored name, else the open local
@@ -130,6 +133,7 @@ let ensureAgain = false;
 export const useCloudWorkspaceStore = create<CloudWorkspaceState>((set, get) => ({
   names: {},
   shownLabels: {},
+  groupFolders: null,
   setShownLabels: (labels) => {
     const prev = get().shownLabels;
     const same =

@@ -31,3 +31,17 @@ export function withTypeExtension(name: string, type: keyof typeof EXTENSIONS): 
   const ext = EXTENSIONS[type];
   return name.toLowerCase().endsWith(ext) ? name : `${name}${ext}`;
 }
+
+/** `path`, or "name (2).md", "name (3).md"... when something in `taken`
+ *  already has it. Capitals don't count, like on Windows. */
+export function freePath(path: string, taken: Iterable<string>): string {
+  const used = new Set([...taken].map((p) => p.toLowerCase()));
+  if (!used.has(path.toLowerCase())) return path;
+  const start = path.lastIndexOf("/") + 1;
+  const dot = path.lastIndexOf(".");
+  const end = dot > start ? dot : path.length;
+  for (let n = 2; ; n++) {
+    const candidate = `${path.slice(0, end)} (${n})${path.slice(end)}`;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
+}

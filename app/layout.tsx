@@ -7,7 +7,7 @@ const THEME_SCRIPT = `try{if(localStorage.getItem("${THEME_STORAGE_KEY}")==="dar
 
 export const metadata: Metadata = {
   title: "Z-Note",
-  description: "A local-first, zero-cost markdown & rich-text notes editor with BYOK AI.",
+  description: "Notes, Markdown and canvases, saved in your own folders.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

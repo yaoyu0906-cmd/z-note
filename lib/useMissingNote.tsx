@@ -3,6 +3,8 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { parseCloudNoteId } from "@/lib/cloudNote";
+import { noteHref } from "@/lib/useOpenNote";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 
 /** decodeURIComponent that doesn't throw on a malformed address (e.g.
@@ -47,15 +49,20 @@ export function useMissingNote(id: string, found: boolean): MissingNoteState | n
     }
   }
   const targetNote = target ? notes.find((n) => n.id === target) : undefined;
+  // Saved to the cloud: that id isn't in `notes`, its page fetches it.
+  const inCloud = target ? parseCloudNoteId(target) : null;
+  const href = targetNote
+    ? noteHref(targetNote.id, targetNote.type)
+    : target && inCloud
+      ? noteHref(target, inCloud.path.endsWith(".canvas") ? "canvas" : "note")
+      : null;
 
   useEffect(() => {
-    if (!targetNote) return;
-    const base = targetNote.type === "canvas" ? "/canvas" : "/note";
-    router.replace(`${base}/${encodeURIComponent(targetNote.id)}`);
-  }, [targetNote, router]);
+    if (href) router.replace(href);
+  }, [href, router]);
 
   if (found) return null;
-  if (targetNote) return "redirecting";
+  if (href) return "redirecting";
   if (restoring) return "restoring";
   return "missing";
 }

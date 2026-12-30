@@ -1,45 +1,65 @@
 "use client";
 
+import { useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
-import { useTabsStore } from "@/lib/store/useTabsStore";
+import { FILE_ICON } from "@/components/workspace/fileTypes";
+import { visibleRecent } from "@/lib/recent";
+import { useAuthStore } from "@/lib/store/useAuthStore";
+import { useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
+import { updateRecent, useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { noteHref } from "@/lib/useOpenNote";
 
+function openedOn(time: number): string {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return new Date(time).toLocaleDateString(undefined, { weekday: "long" });
+}
+
+/** What was opened in the last week, 3 at most (lib/recent.ts). */
 export function RecentNotesGrid() {
   const router = useRouter();
+  const recent = useWorkspaceStore((s) => s.recent);
   const notes = useWorkspaceStore((s) => s.notes);
-  const recentIds = useWorkspaceStore((s) => s.recentNoteIds);
-  const touchRecent = useWorkspaceStore((s) => s.touchRecent);
-  const openTab = useTabsStore((s) => s.openTab);
+  const signedIn = useAuthStore((s) => s.status === "signed-in");
+  const known = useCloudPinsStore((s) => s.known);
+  // Remembered in this browser; read after mount (the server has none).
+  useEffect(() => updateRecent((list) => list), []);
 
-  const recent = recentIds
-    .map((id) => notes.find((n) => n.id === id))
-    .filter((n): n is NonNullable<typeof n> => Boolean(n));
-
-  if (recent.length === 0) return null;
+  const shown = useMemo(
+    () =>
+      visibleRecent(recent, (item) => {
+        const now = notes.find((n) => n.id === item.id) ?? (signedIn ? known[item.id] : undefined);
+        return now ? { ...item, title: now.title, type: now.type } : null;
+      }),
+    [recent, notes, signedIn, known]
+  );
+  if (shown.length === 0) return null;
 
   return (
-    <div>
-      <h2 className="text-xs font-semibold uppercase tracking-wide text-graphite dark:text-graphiteDark mb-2">
-        Recent Notes
-      </h2>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        {recent.map((note) => (
-          <button
-            key={note.id}
-            onClick={() => {
-              openTab(note);
-              touchRecent(note.id);
-              router.push(`${note.type === "canvas" ? "/canvas" : "/note"}/${encodeURIComponent(note.id)}`);
-            }}
-            className="text-left rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark p-3 hover:border-accent transition-colors"
-          >
-            <p className="text-sm font-medium truncate text-ink dark:text-inkDark">{note.title}</p>
-            <p className="text-xs text-graphite dark:text-graphiteDark mt-1">
-              {new Date(note.updatedAt).toLocaleDateString()}
-            </p>
-          </button>
-        ))}
+    <section>
+      <h2 className="mb-2 text-sm font-semibold text-ink dark:text-inkDark">Recent</h2>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {shown.map((item) => {
+          const Icon = FILE_ICON[item.type];
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => router.push(noteHref(item.id, item.type))}
+              className="min-w-0 rounded-md border border-line bg-white p-3 text-left transition-colors hover:border-accent dark:border-lineDark dark:bg-surfaceDark dark:hover:border-accentDark"
+            >
+              <span className="flex items-center gap-1.5 text-sm font-medium text-ink dark:text-inkDark">
+                <Icon size={14} className="shrink-0 text-accent dark:text-accentDark" />
+                <span className="truncate" data-tip-cut={item.title}>
+                  {item.title}
+                </span>
+              </span>
+              <span className="mt-1 block text-xs text-graphite dark:text-graphiteDark">{openedOn(item.openedAt)}</span>
+            </button>
+          );
+        })}
       </div>
-    </div>
+    </section>
   );
 }

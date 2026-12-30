@@ -17,13 +17,13 @@ import {
   ListOrdered,
   Quote as QuoteIcon,
   Code,
-  Minus,
+  SeparatorHorizontal,
   Undo2,
   Redo2,
   ImagePlus,
   LayoutTemplate,
   Link as LinkIcon,
-  Palette,
+  Baseline,
 } from "lucide-react";
 import { IconButton } from "@/components/ui";
 
@@ -97,6 +97,7 @@ export function RichNoteToolbar({ editor, onOpenLink, onOpenColor }: RichNoteToo
 
       <IconButton
         label="Bold"
+        shortcut="Ctrl+B"
         active={editor.isActive("bold")}
         onClick={() => editor.chain().focus().toggleBold().run()}
       >
@@ -104,6 +105,7 @@ export function RichNoteToolbar({ editor, onOpenLink, onOpenColor }: RichNoteToo
       </IconButton>
       <IconButton
         label="Italic"
+        shortcut="Ctrl+I"
         active={editor.isActive("italic")}
         onClick={() => editor.chain().focus().toggleItalic().run()}
       >
@@ -111,6 +113,7 @@ export function RichNoteToolbar({ editor, onOpenLink, onOpenColor }: RichNoteToo
       </IconButton>
       <IconButton
         label="Underline"
+        shortcut="Ctrl+U"
         active={editor.isActive("underline")}
         onClick={() => editor.chain().focus().toggleUnderline().run()}
       >
@@ -131,7 +134,7 @@ export function RichNoteToolbar({ editor, onOpenLink, onOpenColor }: RichNoteToo
         <Highlighter size={15} />
       </IconButton>
       <IconButton label="Text color" onClick={onOpenColor}>
-        <Palette size={15} />
+        <Baseline size={15} />
       </IconButton>
       <IconButton label="Link" active={editor.isActive("link")} onClick={onOpenLink}>
         <LinkIcon size={15} />
@@ -192,7 +195,7 @@ export function RichNoteToolbar({ editor, onOpenLink, onOpenColor }: RichNoteToo
         <Code size={15} />
       </IconButton>
       <IconButton label="Divider" onClick={() => editor.chain().focus().setHorizontalRule().run()}>
-        <Minus size={15} />
+        <SeparatorHorizontal size={15} />
       </IconButton>
 
       <IconButton label="Insert image" onClick={() => fileInputRef.current?.click()}>
@@ -223,6 +226,7 @@ export function RichNoteToolbar({ editor, onOpenLink, onOpenColor }: RichNoteToo
 
       <IconButton
         label="Undo"
+        shortcut="Ctrl+Z"
         onClick={() => editor.chain().focus().undo().run()}
         disabled={!editor.can().undo()}
       >
@@ -230,6 +234,7 @@ export function RichNoteToolbar({ editor, onOpenLink, onOpenColor }: RichNoteToo
       </IconButton>
       <IconButton
         label="Redo"
+        shortcut="Ctrl+Shift+Z"
         onClick={() => editor.chain().focus().redo().run()}
         disabled={!editor.can().redo()}
       >

@@ -9,8 +9,8 @@ import {
   Circle,
   Diamond,
   ArrowRight,
-  Minus,
-  Pencil,
+  Slash,
+  Signature,
   Highlighter,
   Eraser,
   Table2,
@@ -29,8 +29,8 @@ const TOOLS: { id: CanvasToolId; label: string; icon: typeof Move; shortcutId: C
   { id: "ellipse", label: "Ellipse", icon: Circle, shortcutId: "tool-ellipse" },
   { id: "diamond", label: "Diamond", icon: Diamond, shortcutId: "tool-diamond" },
   { id: "arrow", label: "Arrow", icon: ArrowRight, shortcutId: "tool-arrow" },
-  { id: "line", label: "Line", icon: Minus, shortcutId: "tool-line" },
-  { id: "freehand", label: "Draw", icon: Pencil, shortcutId: "tool-freehand" },
+  { id: "line", label: "Line", icon: Slash, shortcutId: "tool-line" },
+  { id: "freehand", label: "Draw", icon: Signature, shortcutId: "tool-freehand" },
   { id: "highlighter", label: "Highlighter", icon: Highlighter, shortcutId: "tool-highlighter" },
   { id: "eraser", label: "Eraser", icon: Eraser, shortcutId: "tool-eraser" },
   { id: "table", label: "Table", icon: Table2, shortcutId: "tool-table" },
@@ -52,27 +52,32 @@ export function CanvasToolPalette({ tool, onSelectTool, onInsertImage, onInsertF
   }
 
   return (
-    <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 rounded-lg border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-md px-1.5 py-1.5 flex-wrap max-w-[92%]">
-      {TOOLS.map(({ id, label, icon: Icon, shortcutId }) => (
-        <button
-          key={id}
-          onClick={() => {
-            if (id === "image") onInsertImage();
-            else if (id === "file-link") onInsertFileLink();
-            else onSelectTool(id);
-          }}
-          title={`${label} (${shortcutFor(shortcutId)})`}
-          aria-label={label}
-          aria-pressed={tool === id}
-          className={`flex items-center justify-center h-8 w-8 rounded-md transition-colors ${
-            tool === id
-              ? "bg-accent text-white dark:bg-accentDark dark:text-ink"
-              : "text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark hover:text-ink dark:hover:text-inkDark"
-          }`}
-        >
-          <Icon size={16} strokeWidth={2} />
-        </button>
-      ))}
+    // The outer box spans the canvas so the bar can use its whole width; it
+    // lets clicks beside the bar through to the drawing.
+    <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center">
+      <div className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-lg border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-md px-1.5 py-1.5">
+        {TOOLS.map(({ id, label, icon: Icon, shortcutId }) => (
+          <button
+            key={id}
+            onClick={() => {
+              if (id === "image") onInsertImage();
+              else if (id === "file-link") onInsertFileLink();
+              else onSelectTool(id);
+            }}
+            data-tip={label}
+            data-keys={shortcutFor(shortcutId)}
+            aria-label={label}
+            aria-pressed={tool === id}
+            className={`flex items-center justify-center h-8 w-8 rounded-md transition-colors ${
+              tool === id
+                ? "bg-accent text-white dark:bg-accentDark dark:text-ink"
+                : "text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark hover:text-ink dark:hover:text-inkDark"
+            }`}
+          >
+            <Icon size={16} strokeWidth={2} />
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

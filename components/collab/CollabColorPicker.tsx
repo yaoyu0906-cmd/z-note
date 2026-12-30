@@ -31,7 +31,7 @@ export function CollabColorPicker({ color, label, onChange, onReset }: CollabCol
       <button
         type="button"
         aria-label={label}
-        title={label}
+        data-tip={label}
         onClick={() => setOpen((v) => !v)}
         className="h-3.5 w-3.5 rounded-full border border-black/10 dark:border-white/20 hover:scale-110 transition-transform"
         style={{ backgroundColor: color }}
@@ -66,7 +66,7 @@ export function CollabColorPicker({ color, label, onChange, onReset }: CollabCol
               }}
               className="mt-2 w-full text-left text-[11px] text-graphite dark:text-graphiteDark hover:text-ink dark:hover:text-inkDark"
             >
-              Use their colour
+              Use their color
             </button>
           )}
         </span>

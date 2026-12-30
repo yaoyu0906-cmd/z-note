@@ -127,7 +127,7 @@ async function readLocal(note: Note): Promise<string | null> {
 async function writeLocal(note: Note, text: string) {
   const handle = useWorkspaceStore.getState().getFileHandle(note.id);
   if (handle) await writeFile(handle, text);
-  else useWorkspaceStore.getState().setNoteContent(note.id, text);
+  else await useWorkspaceStore.getState().setNoteContent(note.id, text);
   if (note.workspaceId) await useSyncStore.getState().pushIfSynced(note.workspaceId, note, text);
 }
 

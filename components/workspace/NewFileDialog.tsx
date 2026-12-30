@@ -2,136 +2,154 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { FileText, File, NotebookText, LayoutGrid } from "lucide-react";
-import { Dialog, Input, Button } from "@/components/ui";
+import { ChevronDown } from "lucide-react";
+import { Button, Dialog, Input, useMenu } from "@/components/ui";
+import { FILE_ICON, FILE_TYPES } from "@/components/workspace/fileTypes";
+import { PlaceMenu } from "@/components/workspace/PlaceMenu";
+import { newCloudFile } from "@/lib/cloudCreate";
+import { fileNameProblem } from "@/lib/fileName";
+import type { NewFilePlace } from "@/lib/newFilePlace";
+import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
-import { useTabsStore } from "@/lib/store/useTabsStore";
 import type { NoteType } from "@/lib/types/note";
-import { fileNameProblem } from "@/lib/fileName";
+import { useNewFilePlace } from "@/lib/useNewFilePlace";
+import { noteHref, useOpenNote } from "@/lib/useOpenNote";
 
-const FILE_TYPES: { type: NoteType; label: string; hint: string; icon: typeof FileText }[] = [
-  { type: "md", label: "Markdown", hint: ".md", icon: FileText },
-  { type: "txt", label: "Plain Text", hint: ".txt", icon: File },
-  { type: "note", label: "Rich Note", hint: ".note", icon: NotebookText },
-  { type: "canvas", label: "Canvas", hint: ".canvas", icon: LayoutGrid },
-];
-
+/** New file, wherever it goes: a folder on this computer, the cloud, or
+ *  (with no folder open) this browser. */
 export function NewFileDialog() {
   const target = useUIStore((s) => s.newFileDialogTarget);
   const closeDialog = useUIStore((s) => s.closeNewFileDialog);
-  const workspaces = useWorkspaceStore((s) => s.workspaces);
-  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  const createNote = useWorkspaceStore((s) => s.createNote);
-  const openTab = useTabsStore((s) => s.openTab);
+  const current = useNewFilePlace();
+  const signedIn = useAuthStore((s) => s.status === "signed-in");
+  const canChoose = useWorkspaceStore((s) => s.workspaces.length > 0) || signedIn;
+  const openNote = useOpenNote();
   const router = useRouter();
+  const { menu, close: closeMenu, openFrom } = useMenu();
 
   const [title, setTitle] = useState("");
   const [type, setType] = useState<NoteType>("md");
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  /** Picked in this window; otherwise it starts where it was opened from. */
+  const [picked, setPicked] = useState<NewFilePlace | null>(null);
   const [creating, setCreating] = useState(false);
+  const [made, setMade] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
 
   const open = target !== null;
-  // A folder-scoped open (from an Explorer "+") always pins a specific
-  // workspace; only the unscoped global "+" lets the person pick one.
-  const isFolderScoped = !!target?.workspaceId;
-  const folderPath = target?.folderPath ?? "";
-  const resolvedWorkspaceId = target?.workspaceId ?? workspaceId ?? activeWorkspaceId ?? workspaces[0]?.id ?? null;
-  const resolvedWorkspace = workspaces.find((w) => w.id === resolvedWorkspaceId);
+  const place = picked ?? (target && target !== "default" ? target : current.place);
 
   useEffect(() => {
-    if (open) setWorkspaceId(target?.workspaceId ?? activeWorkspaceId ?? workspaces[0]?.id ?? null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  function close() {
-    closeDialog();
+    if (!open) return;
     setTitle("");
     setType("md");
-  }
+    setPicked(null);
+    setFailed(null);
+    setMade(false);
+  }, [open]);
 
-  // Same rule as the Cloud dialog: Create stays off until the name is
-  // usable, and says why when it isn't (an empty name used to do nothing,
-  // and a name of only spaces quietly became "Untitled").
+  // No name is fine ("Untitled", then "Untitled (2)"). A name that can't be
+  // used turns Create off and says why.
   const problem = title.trim() ? fileNameProblem(title) : null;
-  const canCreate = !!title.trim() && !problem && !creating;
+  const canCreate = !problem && !creating;
 
   async function handleCreate() {
     if (!canCreate) return;
     setCreating(true);
+    setFailed(null);
+    const name = title.trim() || "Untitled";
     try {
-      // Root of that workspace unless opened from a specific Explorer folder.
-      const note = await createNote(title.trim(), type, resolvedWorkspaceId ?? undefined, folderPath);
-      openTab(note);
-      router.push(`${note.type === "canvas" ? "/canvas" : "/note"}/${encodeURIComponent(note.id)}`);
-      close();
+      if (place.kind === "cloud") {
+        const id = await newCloudFile(place.group, place.folderPath, name, type);
+        useUIStore.getState().requestFocusAtEnd(id);
+        useUIStore.getState().setSidebarTab("cloud");
+        router.push(noteHref(id, type));
+      } else {
+        const local = place.kind === "local" ? place : null;
+        const note = await useWorkspaceStore.getState().createNote(name, type, local?.workspaceId, local?.folderPath);
+        useUIStore.getState().requestFocusAtEnd(note.id);
+        useUIStore.getState().setSidebarTab("local");
+        openNote(note);
+      }
+      setMade(true);
+      closeDialog();
+    } catch (err) {
+      setFailed("Couldn't make the file. Try again.");
+      console.error("Creating the file failed.", err);
     } finally {
       setCreating(false);
     }
   }
 
   return (
-    <Dialog open={open} onClose={close}>
-      <div className="p-4 space-y-3">
+    <Dialog open={open} onClose={closeDialog} label="New file" returnFocus={!made}>
+      <div className="space-y-3 p-4">
         <h2 className="text-sm font-semibold text-ink dark:text-inkDark">New file</h2>
-
-        {workspaces.length > 1 && !isFolderScoped ? (
-          <div>
-            <label className="text-xs text-graphite dark:text-graphiteDark mb-1 block">Workspace</label>
-            <select
-              value={resolvedWorkspaceId ?? ""}
-              onChange={(e) => setWorkspaceId(e.target.value)}
-              className="w-full text-sm bg-transparent border border-line dark:border-lineDark rounded-md px-2 py-1.5 outline-none text-ink dark:text-inkDark"
-            >
-              {workspaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : (
-          resolvedWorkspace && (
-            <p className="text-xs text-graphite dark:text-graphiteDark">
-              Creating in <span className="font-medium text-ink dark:text-inkDark">{resolvedWorkspace.name}</span>
-              {folderPath ? ` / ${folderPath}` : " (root)"}
-            </p>
-          )
-        )}
-
         <Input
           autoFocus
+          aria-label="Name"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleCreate()}
-          placeholder="Title"
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            void handleCreate();
+          }}
+          placeholder="Name (optional)"
         />
         {problem && <p className="text-xs text-red-600 dark:text-red-400">{problem}</p>}
         <div className="grid grid-cols-2 gap-2">
-          {FILE_TYPES.map(({ type: t, label, hint, icon: Icon }) => (
-            <button
-              key={t}
-              onClick={() => setType(t)}
-              className={`flex items-center gap-2 rounded-md border px-3 py-2 text-left text-sm ${
-                type === t
-                  ? "border-accent dark:border-accentDark bg-accentSoft dark:bg-accentSoftDark text-accent dark:text-accentDark"
-                  : "border-line dark:border-lineDark text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-              }`}
-            >
-              <Icon size={15} className="shrink-0" />
-              <span className="flex-1">{label}</span>
-              <span className="text-xs text-graphite dark:text-graphiteDark">{hint}</span>
-            </button>
-          ))}
+          {FILE_TYPES.map(({ type: t, label, hint }) => {
+            const Icon = FILE_ICON[t];
+            return (
+              <button
+                key={t}
+                type="button"
+                aria-pressed={type === t}
+                onClick={() => setType(t)}
+                className={`flex items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors ${
+                  type === t
+                    ? "border-accent bg-accentSoft text-accent dark:border-accentDark dark:bg-accentSoftDark dark:text-accentDark"
+                    : "border-line text-ink hover:bg-accentSoft dark:border-lineDark dark:text-inkDark dark:hover:bg-accentSoftDark"
+                }`}
+              >
+                <Icon size={15} className="shrink-0" />
+                <span className="flex-1">{label}</span>
+                <span className="text-xs">{hint}</span>
+              </button>
+            );
+          })}
         </div>
+
+        {canChoose ? (
+          <button
+            type="button"
+            aria-haspopup="menu"
+            onClick={(e) => openFrom(e, null)}
+            className="flex w-full items-center gap-1.5 rounded-md border border-line px-3 py-2 text-left text-sm text-graphite transition-colors hover:border-accent dark:border-lineDark dark:text-graphiteDark dark:hover:border-accentDark"
+          >
+            <span className="min-w-0 flex-1 truncate">
+              {place.kind === "browser" ? "Kept in " : "Adds to "}
+              <span className="font-medium text-ink dark:text-inkDark">{current.labelFor(place)}</span>
+            </span>
+            <ChevronDown size={14} className="shrink-0" />
+          </button>
+        ) : (
+          <p className="text-xs text-graphite dark:text-graphiteDark">
+            No folder is open, so it&apos;s kept in this browser. You can save it to a folder later.
+          </p>
+        )}
+        {failed && <p className="text-xs text-red-600 dark:text-red-400">{failed}</p>}
+
         <div className="flex justify-end gap-2 pt-1">
-          <Button variant="ghost" size="sm" onClick={close}>
+          <Button variant="ghost" size="sm" onClick={closeDialog}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" onClick={handleCreate} disabled={!canCreate}>
+          <Button variant="primary" size="sm" onClick={() => void handleCreate()} disabled={!canCreate}>
             Create
           </Button>
         </div>
+        {menu && <PlaceMenu place={place} position={menu} onClose={closeMenu} onPick={setPicked} />}
       </div>
     </Dialog>
   );

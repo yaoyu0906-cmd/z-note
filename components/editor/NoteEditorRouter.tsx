@@ -1,6 +1,8 @@
 "use client";
 
 import type { Note } from "@/lib/types/note";
+import { BrowserNoteBar } from "@/components/editor/BrowserNoteBar";
+import { isBrowserNote } from "@/lib/fs/browserNotes";
 import { MarkdownEditor } from "@/components/editor/MarkdownEditor";
 import { RichNoteEditor } from "@/components/editor/RichNoteEditor";
 import { CanvasEditor } from "@/components/editor/CanvasEditor";
@@ -13,6 +15,18 @@ interface NoteEditorRouterProps {
 }
 
 export function NoteEditorRouter({ note }: NoteEditorRouterProps) {
+  if (!isBrowserNote(note)) return <Editor note={note} />;
+  return (
+    <div className="flex h-full flex-col">
+      <BrowserNoteBar key={note.id} note={note} />
+      <div className="min-h-0 flex-1">
+        <Editor note={note} />
+      </div>
+    </div>
+  );
+}
+
+function Editor({ note }: NoteEditorRouterProps) {
   const activeProvider = useSettingsStore((s) => s.activeProvider);
   const selectedModels = useSettingsStore((s) => s.selectedModels);
   const thinkingLevels = useSettingsStore((s) => s.thinkingLevels);

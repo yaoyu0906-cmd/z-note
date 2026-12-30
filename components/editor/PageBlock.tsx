@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Eye, Code2, Columns2, X } from "lucide-react";
+import { Eye, Code2, SquareSplitHorizontal, X } from "lucide-react";
 import { IconButton } from "@/components/ui";
 import { highlightToReact, trailingLineFiller } from "@/lib/editor/highlightToReact";
 
@@ -89,8 +89,8 @@ export function PageBlock({ value, onChange, title, onTitleChange, onDelete }: P
           <IconButton label="Code" active={view === "code"} onClick={() => setView("code")}>
             <Code2 size={14} />
           </IconButton>
-          <IconButton label="Split" active={view === "split"} onClick={() => setView("split")}>
-            <Columns2 size={14} />
+          <IconButton label="Code and preview" active={view === "split"} onClick={() => setView("split")}>
+            <SquareSplitHorizontal size={14} />
           </IconButton>
           {onDelete && (
             <IconButton label="Delete page block" onClick={onDelete}>

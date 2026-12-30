@@ -69,7 +69,7 @@ export function QuickNotePopup() {
   }
 
   return (
-    <Dialog open={open} onClose={close} placement="top">
+    <Dialog open={open} onClose={close} label="Quick note" placement="top">
       <div className="p-3">
         <textarea
           ref={textareaRef}

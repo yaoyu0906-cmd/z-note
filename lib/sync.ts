@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { freePath } from "@/lib/fileName";
 import type { NoteFileType } from "@/lib/fs/fileSystemAccess";
 
 /**
@@ -364,18 +365,7 @@ export async function freeCloudPath(userId: string, workspaceName: string, path:
     .eq("user_id", userId)
     .eq("workspace_name", workspaceName);
   if (error) throw error;
-  const taken = new Set(((data ?? []) as { path: string }[]).map((row) => row.path.toLowerCase()));
-  if (!taken.has(path.toLowerCase())) return path;
-  const slash = path.lastIndexOf("/");
-  const dir = slash === -1 ? "" : path.slice(0, slash + 1);
-  const file = path.slice(slash + 1);
-  const dot = file.lastIndexOf(".");
-  const base = dot > 0 ? file.slice(0, dot) : file;
-  const ext = dot > 0 ? file.slice(dot) : "";
-  for (let n = 2; ; n++) {
-    const candidate = `${dir}${base} (${n})${ext}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
+  return freePath(path, ((data ?? []) as { path: string }[]).map((row) => row.path));
 }
 
 /** True if anything already sits at `path` in this cloud workspace (the

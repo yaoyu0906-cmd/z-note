@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createClient } from "@/lib/supabase/client";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
+import { currentCanvasShortcuts, currentShortcuts } from "@/lib/keyboard/shortcutRules";
 
 /**
  * Mirrors the *whole* useSettingsStore object to one JSONB row per user —
@@ -48,7 +49,14 @@ export const useSettingsSyncStore = create<SettingsSyncState>((set, get) => ({
     }
     const blob = data?.data;
     if (blob?.enabled) {
-      if (blob.settings) useSettingsStore.setState(blob.settings);
+      if (blob.settings) {
+        const saved = blob.settings as Partial<ReturnType<typeof useSettingsStore.getState>>;
+        useSettingsStore.setState({
+          ...saved,
+          shortcuts: currentShortcuts(saved.shortcuts),
+          canvasShortcuts: currentCanvasShortcuts(saved.canvasShortcuts),
+        });
+      }
       set({ enabled: true, loaded: true });
     } else {
       set({ loaded: true });

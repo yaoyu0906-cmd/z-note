@@ -23,7 +23,9 @@ import { useCloudRealtime } from "@/lib/useCloudRealtime";
 import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
 import { readFile, writeFile } from "@/lib/fs/fileSystemAccess";
 import { eventToKeyString } from "@/lib/keyboard/keyString";
+import { AI_MAINTENANCE_MODE } from "@/lib/ai/maintenance";
 import { CanvasAIPanel } from "@/components/ai/CanvasAIPanel";
+import { isBrowserNote } from "@/lib/fs/browserNotes";
 import { ShareButton } from "@/components/collab/ShareButton";
 import { PresenceBar, usePeerColor } from "@/components/collab/PresenceBar";
 import { CollabBanner } from "@/components/collab/CollabBanner";
@@ -353,7 +355,7 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
         return;
       }
       if (handle) await writeFile(handle, json);
-      else setNoteContent(note.id, json);
+      else await setNoteContent(note.id, json);
       lastSavedRef.current = json;
       markSavedIfUnchanged();
       useDraftStore.getState().markSnapshotSaved(note.id, json);
@@ -605,6 +607,14 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
     pan, handleInsertImage, handleInsertFileLink, mode,
   ]);
 
+  // A canvas just made: its tool keys work straight away.
+  const focusAtEndNoteId = useUIStore((s) => s.focusAtEndNoteId);
+  useEffect(() => {
+    if (focusAtEndNoteId !== note.id || !contentReady) return;
+    containerRef.current?.querySelector<SVGSVGElement>("svg[data-canvas-surface]")?.focus({ preventScroll: true });
+    useUIStore.getState().clearFocusAtEnd();
+  }, [focusAtEndNoteId, note.id, contentReady]);
+
   function handleContextMenu(point: { x: number; y: number }) {
     if (mode === "view") return;
     setContextMenu(point);
@@ -657,11 +667,13 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
         }}
         readOnly={readOnly}
         collabSlot={
-          <>
-            <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
-            <PresenceBar session={live} />
-            <ShareButton target={{ kind: "note", note }} />
-          </>
+          !isBrowserNote(note) && (
+            <>
+              <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
+              <PresenceBar session={live} />
+              <ShareButton target={{ kind: "note", note }} />
+            </>
+          )
         }
       />
       <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
@@ -703,7 +715,7 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
           />
         )}
 
-        {mode === "edit" && aiPanelOpen && (
+        {!AI_MAINTENANCE_MODE && mode === "edit" && aiPanelOpen && (
           <CanvasAIPanel
             provider={provider}
             apiKey={apiKey}

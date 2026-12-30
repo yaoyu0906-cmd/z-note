@@ -406,3 +406,80 @@ html.dark .prose .zn-task-box:checked + .zn-task-text {
   color: #9297a0;
   text-decoration-color: rgba(146, 151, 160, 0.6);
 }
+
+/* ---- Sidebar rows ----
+   The + and ... buttons show on hover, for keyboard users when the row is
+   focused, while the row's menu is open, and always on touch screens.
+   Hidden, they take no room but Tab can still reach them (with
+   display: none the browser skips them and loses its place). */
+.zn-row {
+  position: relative;
+}
+.zn-row-actions {
+  display: flex;
+  position: absolute;
+  right: 4px;
+  opacity: 0;
+  pointer-events: none;
+}
+.zn-row:hover .zn-row-actions,
+.zn-row:has(:focus-visible) .zn-row-actions,
+.zn-row[data-held="true"] .zn-row-actions {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .zn-row-actions {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Folders opening and closing (components/ui/Fold.tsx). */
+.zn-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.16s ease-out;
+}
+.zn-fold[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.zn-fold > div {
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The logo's page corner folds a little further on hover. */
+.zn-logo path {
+  transition: d 0.18s ease-out;
+}
+.zn-home:hover .zn-logo-page {
+  d: path("M16 4H39L58 23V50A10 10 0 0 1 48 60H16A10 10 0 0 1 6 50V14A10 10 0 0 1 16 4Z");
+}
+.zn-home:hover .zn-logo-fold {
+  d: path("M39 4L58 23H43A4 4 0 0 1 39 19Z");
+}
+
+.zn-tooltip {
+  animation: zn-tooltip-in 0.12s ease-out;
+}
+@keyframes zn-tooltip-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zn-fold,
+  .zn-logo path,
+  .zn-row *,
+  .zn-new * {
+    transition: none;
+  }
+  .zn-tooltip {
+    animation: none;
+  }
+}

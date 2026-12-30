@@ -136,7 +136,11 @@ export function CustomColorPanel({ color, onApply, children }: CustomColorPanelP
           onChange={(e) => type(e.target.value)}
           onBlur={() => setTyped(null)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !unfinished) onApply(hex);
+            if (e.key !== "Enter" || unfinished) return;
+            // Applying can close this, and the same Enter would press the
+            // button that opened it again.
+            e.preventDefault();
+            onApply(hex);
           }}
           className={`h-7 min-w-0 flex-1 rounded border bg-transparent px-2 font-mono text-xs text-ink dark:text-inkDark outline-none ${
             typedIsWrong ? "border-red-600 dark:border-red-400" : "border-line dark:border-lineDark focus:border-accent dark:focus:border-accentDark"

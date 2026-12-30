@@ -16,7 +16,7 @@ export function CollabBanner({ snapshot, isSharedWithMe }: { snapshot: SessionSn
     text = snapshot.error ?? "This item was deleted, or you no longer have access to it.";
     tone = "text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40";
   } else if (snapshot.permission === "viewer") {
-    text = "View only — the owner can give you edit access.";
+    text = "View only. The owner can give you edit access.";
   } else if (isSharedWithMe && snapshot.status === "offline") {
     icon = <WifiOff size={13} className="shrink-0" />;
     text = "You're offline. Editing this shared note is paused until you reconnect.";

@@ -48,7 +48,7 @@ export function RenameConflictDialog() {
     "flex-1 min-w-0 rounded border border-line dark:border-lineDark bg-transparent px-2 py-1 text-sm text-ink dark:text-inkDark outline-none";
 
   return (
-    <Dialog open={conflict !== null} onClose={() => !busy && close()}>
+    <Dialog label="That name is taken" open={conflict !== null} onClose={() => !busy && close()}>
       {conflict && (
         <div className="p-5">
           <h2 className="text-sm font-semibold text-ink dark:text-inkDark">

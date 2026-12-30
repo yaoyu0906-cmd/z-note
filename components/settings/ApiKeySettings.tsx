@@ -104,7 +104,7 @@ export function ApiKeySettings({ selectedModels, onModelChange }: ApiKeySettings
   }
 
   const resetDialog = (
-    <Dialog open={resetDialogOpen} onClose={() => setResetDialogOpen(false)}>
+    <Dialog label="Reset vault passphrase?" open={resetDialogOpen} onClose={() => setResetDialogOpen(false)}>
       <div className="p-4 space-y-3">
         <div>
           <h2 className="text-sm font-semibold text-ink dark:text-inkDark">Reset vault passphrase?</h2>
@@ -257,7 +257,7 @@ export function ApiKeySettings({ selectedModels, onModelChange }: ApiKeySettings
               ? canSyncKeys()
                 ? "Keys stay encrypted the same way, just mirrored to your account so a second device can unlock with the same passphrase."
                 : "Enabled, but not syncing yet."
-              : "Sign in (Account menu) for this to take effect. Until then, keys stay local to this device."}
+              : "Log in (account menu) for this to take effect. Until then, keys stay local to this device."}
         </p>
       </div>
       {resetDialog}

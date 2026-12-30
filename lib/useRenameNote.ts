@@ -30,7 +30,7 @@ export function carryOver(oldId: string, newId: string, title: string) {
     return { drafts, savedContent };
   });
   // Recent and Favorites follow it too.
-  useWorkspaceStore.setState((s) => ({ recentNoteIds: s.recentNoteIds.map((id) => (id === oldId ? newId : id)) }));
+  useWorkspaceStore.getState().renameInRecent(oldId, newId, title);
   const pinned = useCloudPinsStore.getState().known[oldId];
   if (pinned) useCloudPinsStore.getState().rename(oldId, { ...pinned, id: newId, title });
   const wasDirty = useTabsStore.getState().tabs.find((t) => t.id === oldId)?.isDirty ?? false;
@@ -72,7 +72,7 @@ export function useRenameNote() {
         const newPath = updates.path ?? cloud.path;
         if (newPath === cloud.path) return null;
         const userId = useAuthStore.getState().user?.id;
-        if (!userId) return "Sign in to rename cloud files.";
+        if (!userId) return "Log in to rename cloud files.";
         try {
           // "folder/name" moves it, creating the folder if needed, the
           // same as for a local file.

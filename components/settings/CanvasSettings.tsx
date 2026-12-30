@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_CANVAS_SHORTCUTS } from "@/lib/keyboard/shortcuts";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
 import { ShortcutList } from "@/components/settings/ShortcutList";
 
@@ -8,17 +9,15 @@ export function CanvasSettings() {
   const setCanvasSetting = useSettingsStore((s) => s.setCanvasSetting);
   const canvasShortcuts = useSettingsStore((s) => s.canvasShortcuts);
   const setCanvasShortcut = useSettingsStore((s) => s.setCanvasShortcut);
+  const resetCanvasShortcuts = useSettingsStore((s) => s.resetCanvasShortcuts);
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-sm font-semibold text-ink dark:text-inkDark mb-1">Canvas behavior</h2>
-        <p className="text-xs text-graphite dark:text-graphiteDark mb-3">
-          Tune how drawing and navigation feel on the Canvas.
-        </p>
+        <h2 className="text-sm font-semibold text-ink dark:text-inkDark mb-3">Canvas behavior</h2>
         <div className="space-y-3">
           <label className="flex items-center justify-between text-sm">
-            <span className="text-ink dark:text-inkDark">Change to Move after using tools</span>
+            <span className="text-ink dark:text-inkDark">Go back to Move after using a tool</span>
             <input
               type="checkbox"
               checked={canvasSettings.switchToMoveAfterTool}
@@ -28,7 +27,7 @@ export function CanvasSettings() {
           </label>
 
           <label className="flex items-center justify-between text-sm">
-            <span className="text-ink dark:text-inkDark">Arrow-key pan</span>
+            <span className="text-ink dark:text-inkDark">Arrow keys move the view</span>
             <input
               type="checkbox"
               checked={canvasSettings.arrowKeyPanEnabled}
@@ -39,7 +38,7 @@ export function CanvasSettings() {
 
           <div className="flex items-center justify-between text-sm">
             <span className={canvasSettings.arrowKeyPanEnabled ? "text-ink dark:text-inkDark" : "text-graphite dark:text-graphiteDark"}>
-              Pan amount (px)
+              How far, in pixels
             </span>
             <input
               type="number"
@@ -54,13 +53,14 @@ export function CanvasSettings() {
         </div>
       </div>
 
-      <div>
-        <h2 className="text-sm font-semibold text-ink dark:text-inkDark mb-1">Canvas keybinds</h2>
-        <p className="text-xs text-graphite dark:text-graphiteDark mb-3">
-          Tool and action shortcuts, active whenever a Canvas is focused.
-        </p>
-        <ShortcutList bindings={canvasShortcuts} onChange={setCanvasShortcut} />
-      </div>
+      <ShortcutList
+        title="Canvas shortcuts"
+        kind="canvas"
+        bindings={canvasShortcuts}
+        defaults={DEFAULT_CANVAS_SHORTCUTS}
+        onChange={setCanvasShortcut}
+        onReset={resetCanvasShortcuts}
+      />
     </div>
   );
 }

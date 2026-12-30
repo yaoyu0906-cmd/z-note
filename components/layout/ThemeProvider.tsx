@@ -11,7 +11,9 @@ import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useCloudWorkspaceStore } from "@/lib/store/useCloudWorkspaceStore";
 import { useSettingsSyncStore, startSettingsSyncWatcher } from "@/lib/settingsSync";
 import { useDraftStore } from "@/lib/store/useDraftStore";
+import { rememberSettings } from "@/lib/rememberSettings";
 import { startAutosave } from "@/lib/autosave";
+import { TooltipLayer } from "@/components/ui/Tooltip";
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const themeMode = useSettingsStore((s) => s.themeMode);
@@ -54,6 +56,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // not just the main workspace shell) — safe to call from multiple
   // places since useAuthStore.initialize() no-ops after the first call.
   useEffect(() => {
+    rememberSettings();
     initializeAuth();
     startSettingsSyncWatcher();
     startAutosave();
@@ -74,7 +77,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // "what's marked synced").
   useEffect(() => {
     if (authStatus !== "signed-in") {
-      if (authStatus === "signed-out") useCloudWorkspaceStore.setState({ names: {}, prompts: [] });
+      if (authStatus === "signed-out") useCloudWorkspaceStore.setState({ names: {}, prompts: [], groupFolders: null });
       return;
     }
     const ids = workspaceIds ? workspaceIds.split(",") : [];
@@ -110,5 +113,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, []);
 
-  return <>{children}</>;
+  return (
+    <>
+      {children}
+      <TooltipLayer />
+    </>
+  );
 }

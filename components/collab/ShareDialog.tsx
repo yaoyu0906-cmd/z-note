@@ -219,7 +219,7 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
   return (
     // Anchored at the top: its height changes as people are added or the
     // link is turned on/off, and a centered dialog jumped each time.
-    <Dialog open={open} onClose={onClose} placement="top">
+    <Dialog open={open} onClose={onClose} label={`Share “${name}”`} placement="top">
       <div className="p-4 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -239,10 +239,10 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
         {authStatus !== "signed-in" ? (
           <p className="text-sm text-graphite dark:text-graphiteDark">
             {authStatus === "unavailable"
-              ? "Sharing needs a cloud account, and this setup has no Supabase project configured."
+              ? "Sharing isn't available here."
               : (
                 <>
-                  <Link href="/login" className="text-accent dark:text-accentDark underline">Sign in</Link> to share notes and folders.
+                  <Link href="/login" className="text-accent dark:text-accentDark underline">Log in</Link> to share notes and folders.
                 </>
               )}
           </p>
@@ -295,7 +295,7 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
                 )}
                 {invitePermission === "owner" && (
                   <p className="text-[11px] text-graphite dark:text-graphiteDark">
-                    Owner hands this {resolved?.isFolder ? "folder" : "note"} over — they become the owner and you lose access to it.
+                    Owner hands this {resolved?.isFolder ? "folder" : "note"} over. They become the owner and you lose access to it.
                   </p>
                 )}
               </div>
@@ -359,7 +359,7 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
 
             {isOwner && (
               <div>
-                <p className="text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark mb-1.5">View-only link</p>
+                <p className="text-[11px] text-graphite dark:text-graphiteDark mb-1.5">View-only link</p>
                 {linkToken ? (
                   <div className="space-y-1.5">
                     <div className="flex gap-2">
@@ -399,7 +399,7 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
             )}
 
             <div>
-              <p className="text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark mb-1.5">People with access</p>
+              <p className="text-[11px] text-graphite dark:text-graphiteDark mb-1.5">People with access</p>
               {people.length === 0 ? (
                 <p className="text-xs text-graphite dark:text-graphiteDark">Not shared with anyone yet.</p>
               ) : (
@@ -412,7 +412,7 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
                       <li key={`${p.user_id}-${p.inherited ? "i" : "d"}`} className="flex items-center gap-2 px-1 py-1.5">
                         <CollabColorPicker
                           color={color}
-                          label={isSelf ? "Change your colour" : `Change ${p.display_name}'s colour on your screen`}
+                          label={isSelf ? "Change your color" : `Change ${p.display_name}'s color on your screen`}
                           onChange={(c) => {
                             if (isSelf) {
                               setMyColor(c);
@@ -441,7 +441,7 @@ export function ShareDialog({ open, onClose, target }: ShareDialogProps) {
                             />
                             <button
                               type="button"
-                              title="Remove access"
+                              data-tip="Remove access"
                               aria-label={`Remove ${p.display_name}`}
                               disabled={busy}
                               onClick={() => {

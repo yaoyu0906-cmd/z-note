@@ -40,7 +40,7 @@ export function LinkDialog({
   }
 
   return (
-    <Dialog open={open} onClose={onClose} placement="top">
+    <Dialog open={open} onClose={onClose} label="Link" placement="top">
       <div className="p-3 space-y-2.5">
         <div>
           <label className="text-xs text-graphite dark:text-graphiteDark">Link text</label>
@@ -56,7 +56,13 @@ export function LinkDialog({
             value={href}
             onChange={(e) => setHref(e.target.value)}
             placeholder="https://example.com"
-            onKeyDown={(e) => e.key === "Enter" && submit()}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              // Closing gives the focus back to the Link button, which this
+              // same Enter would press again.
+              e.preventDefault();
+              submit();
+            }}
             autoFocus
           />
         </div>

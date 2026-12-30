@@ -57,11 +57,11 @@ export function PresenceBar({ session }: { session: CollabSession | null }) {
   const others = people.filter((p) => p.userId !== selfId);
   const statusChip =
     snapshot.status === "offline" ? (
-      <span className="inline-flex items-center gap-1 text-[11px] text-graphite dark:text-graphiteDark" title="You're offline">
+      <span className="inline-flex items-center gap-1 text-[11px] text-graphite dark:text-graphiteDark" data-tip="You're offline">
         <WifiOff size={12} /> Offline
       </span>
     ) : snapshot.status === "solo" || snapshot.status === "error" ? (
-      <span className="inline-flex items-center gap-1 text-[11px] text-graphite dark:text-graphiteDark" title="Changes still save, but live updates from others are paused">
+      <span className="inline-flex items-center gap-1 text-[11px] text-graphite dark:text-graphiteDark" data-tip="Changes still save, but live updates from others are paused">
         <Radio size={12} /> Live updates paused
       </span>
     ) : null;
@@ -82,7 +82,7 @@ export function PresenceBar({ session }: { session: CollabSession | null }) {
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          title={others.length ? `${others.length + 1} people here` : "Only you are here"}
+          data-tip={others.length ? `${others.length + 1} people here` : "Only you are here"}
           className="flex items-center -space-x-1.5 rounded-full px-1 py-0.5 hover:bg-accentSoft dark:hover:bg-accentSoftDark"
         >
           {people.slice(0, 4).map((p) => (
@@ -96,7 +96,7 @@ export function PresenceBar({ session }: { session: CollabSession | null }) {
 
       {open && (
         <div className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5">
-          <p className="px-3 pb-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">In this note</p>
+          <p className="px-3 pb-1 text-[11px] text-graphite dark:text-graphiteDark">In this note</p>
           {people.map((p) => {
             const isSelf = p.userId === selfId;
             const color = colorFor(p.userId, p.color);
@@ -104,7 +104,7 @@ export function PresenceBar({ session }: { session: CollabSession | null }) {
               <div key={p.userId} className="flex items-center gap-2 px-3 py-1.5">
                 <CollabColorPicker
                   color={color}
-                  label={isSelf ? "Change your colour" : `Change ${p.name}'s colour on your screen`}
+                  label={isSelf ? "Change your color" : `Change ${p.name}'s color on your screen`}
                   onChange={(c) => (isSelf ? void changeMyColor(c) : setOverride(p.userId, c))}
                   onReset={!isSelf && overrides[p.userId] ? () => setOverride(p.userId, null) : undefined}
                 />
@@ -120,7 +120,7 @@ export function PresenceBar({ session }: { session: CollabSession | null }) {
             );
           })}
           <p className="px-3 pt-1 text-[11px] text-graphite dark:text-graphiteDark">
-            Click a dot to change a colour. Your own colour is your default for everyone; other people&apos;s colours only change on your screen.
+            Your color shows for everyone. Other people&apos;s colors change only for you.
           </p>
         </div>
       )}

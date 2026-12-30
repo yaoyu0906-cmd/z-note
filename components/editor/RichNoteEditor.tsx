@@ -10,8 +10,9 @@ import TextStyle from "@tiptap/extension-text-style";
 import { Color } from "@tiptap/extension-color";
 import Underline from "@tiptap/extension-underline";
 import Highlight from "@tiptap/extension-highlight";
-import { Pencil, Eye, Columns2 } from "lucide-react";
+import { Pencil, Eye, SquareSplitHorizontal } from "lucide-react";
 import { RichNoteToolbar } from "@/components/editor/RichNoteToolbar";
+import { isAppShortcut } from "@/lib/keyboard/useKeyboardShortcuts";
 import { LinkDialog } from "@/components/editor/LinkDialog";
 import { ColorPicker } from "@/components/editor/ColorPicker";
 import { EditableFilename } from "@/components/editor/EditableFilename";
@@ -25,6 +26,7 @@ import { useRenameNote } from "@/lib/useRenameNote";
 import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
 import { useAIEditorBridge, type AIApplyMode } from "@/lib/store/useAIEditorBridge";
 import { useSettingsStore } from "@/lib/store/useSettingsStore";
+import { useUIStore } from "@/lib/store/useUIStore";
 import { useApiKeyStore } from "@/lib/store/useApiKeyStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
 import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
@@ -33,9 +35,11 @@ import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
 import { useDraftStore } from "@/lib/store/useDraftStore";
 import { useDraftFromOtherPane } from "@/lib/useDraftFromOtherPane";
 import { readFile, writeFile } from "@/lib/fs/fileSystemAccess";
+import { AI_MAINTENANCE_MODE } from "@/lib/ai/maintenance";
 import { SelectionToolbar } from "@/components/ai/SelectionToolbar";
 import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
 import { RemoteCursors, remoteCursorsKey, type RemoteCursorMark } from "@/lib/editor/extensions/remoteCursors";
+import { isBrowserNote } from "@/lib/fs/browserNotes";
 import { ShareButton } from "@/components/collab/ShareButton";
 import { PresenceBar, usePeerColor } from "@/components/collab/PresenceBar";
 import { CollabBanner } from "@/components/collab/CollabBanner";
@@ -66,7 +70,7 @@ export const PROSE_CLASSES =
   "prose prose-sm dark:prose-invert max-w-none focus:outline-none min-h-[50vh] " +
   "prose-h1:text-2xl prose-h1:font-bold " +
   "prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-6 " +
-  "prose-h3:text-base prose-h3:font-semibold prose-h3:mt-4 prose-h3:uppercase prose-h3:tracking-wide " +
+  "prose-h3:text-base prose-h3:font-semibold prose-h3:mt-4 " +
   "prose-a:text-blue-600 dark:prose-a:text-blue-400 prose-a:underline prose-a:font-normal prose-a:cursor-pointer " +
   "prose-code:text-accent dark:prose-code:text-accentDark prose-code:before:content-none prose-code:after:content-none " +
   "prose-blockquote:border-l-0 prose-blockquote:pl-0 " +
@@ -188,6 +192,9 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
       attributes: { class: PROSE_CLASSES },
       // The "[[" note list owns arrow keys / Enter / Escape while it's open.
       handleKeyDown: (_view, event) => handleLinkKeyRef.current(event),
+      // The app's shortcuts come before the editor's hidden ones
+      // (Ctrl+Shift+S opens the Scratch pad, it doesn't cross text out).
+      handleDOMEvents: { keydown: (_view, event) => isAppShortcut(event) },
     },
     immediatelyRender: false,
     onUpdate: ({ editor: updated, transaction }) => {
@@ -438,6 +445,14 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     if (readOnly && mode !== "view") setMode("view");
   }, [readOnly, mode]);
 
+  // A file just made: the cursor is in it, ready to type.
+  const focusAtEndNoteId = useUIStore((s) => s.focusAtEndNoteId);
+  useEffect(() => {
+    if (focusAtEndNoteId !== note.id || !contentReady || !editor) return;
+    editor.commands.focus("end");
+    useUIStore.getState().clearFocusAtEnd();
+  }, [focusAtEndNoteId, note.id, contentReady, editor]);
+
   // Register Ctrl+S / autosave for whichever note is currently mounted.
   // Each pass snapshots the document as it is when the pass starts, writes
   // THAT, and afterwards only records "this snapshot is stored" — it never
@@ -481,7 +496,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
         return;
       }
       if (handle) await writeFile(handle, html);
-      else setNoteContent(note.id, html);
+      else await setNoteContent(note.id, html);
       lastSavedRef.current = html;
       useDraftStore.getState().markSnapshotSaved(note.id, html);
       if (note.workspaceId) useSyncStore.getState().pushIfSynced(note.workspaceId, note, html);
@@ -672,8 +687,8 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
             onRename={(updates) => renameNote(note.id, updates)}
           />
           {cloudSaveError && (
-            <span className="text-xs text-red-600 dark:text-red-400 truncate" title={cloudSaveError}>
-              Cloud save failed: {cloudSaveError}
+            <span className="text-xs text-red-600 dark:text-red-400 truncate" data-tip={cloudSaveError}>
+              Couldn&apos;t save to the cloud.
             </span>
           )}
         </div>
@@ -687,8 +702,8 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
             <Eye size={15} />
           </IconButton>
           {!readOnly && (
-            <IconButton label="Split editor" active={isSplit} onClick={() => setMode("split")}>
-              <Columns2 size={15} />
+            <IconButton label="Edit and view side by side" active={isSplit} onClick={() => setMode("split")}>
+              <SquareSplitHorizontal size={15} />
             </IconButton>
           )}
           <OutlineButton open={outlineOpen} onToggle={() => setOutlineOpen(!outlineOpen)} />
@@ -704,9 +719,13 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
               });
             }}
           />
-          <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
-          <PresenceBar session={live} />
-          <ShareButton target={{ kind: "note", note }} />
+          {!isBrowserNote(note) && (
+            <>
+              <div className="w-px h-5 bg-line dark:bg-lineDark mx-1" />
+              <PresenceBar session={live} />
+              <ShareButton target={{ kind: "note", note }} />
+            </>
+          )}
         </div>
       </div>
       <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
@@ -730,7 +749,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
         {isSplit && (
           <div className="flex-1 min-h-0 min-w-0 overflow-auto zn-scroll bg-paper dark:bg-paperDark">
             <div className="max-w-2xl mx-auto p-8">
-              <p className="text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark mb-3">
+              <p className="text-[11px] text-graphite dark:text-graphiteDark mb-3">
                 View mode
               </p>
               <EditorContent editor={viewEditor} />
@@ -742,7 +761,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
       {linkPopup}
       <BacklinksFooter note={note} />
 
-      {mode !== "view" && (
+      {!AI_MAINTENANCE_MODE && mode !== "view" && (
         <SelectionToolbar
           anchorRect={selectionRect}
           provider={quickActionsProvider}

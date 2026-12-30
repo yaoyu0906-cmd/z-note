@@ -17,12 +17,12 @@ interface SyncDeleteDialogProps {
  *  can't express. */
 export function SyncDeleteDialog({ open, name, onClose, onDelete }: SyncDeleteDialogProps) {
   return (
-    <Dialog open={open} onClose={onClose}>
+    <Dialog open={open} onClose={onClose} label={`Delete “${name}”?`}>
       <div className="p-4 space-y-3">
         <div>
           <h2 className="text-sm font-semibold text-ink dark:text-inkDark">Delete “{name}”?</h2>
           <p className="text-xs text-graphite dark:text-graphiteDark mt-1">
-            This item is synced to the cloud. Choose what to delete.
+            It&apos;s also in the cloud. What should be deleted?
           </p>
         </div>
         <div className="space-y-1.5">

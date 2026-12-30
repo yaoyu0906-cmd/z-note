@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FileText, File, NotebookText, LayoutGrid, Folder, RotateCcw, Trash2 } from "lucide-react";
+import { Folder, RotateCcw, Trash2 } from "lucide-react";
 import { Dialog, Button } from "@/components/ui";
 import { deleteCloudTrash, listCloudTrash, restoreCloudTrash } from "@/lib/sync";
 import { deleteLocalTrash, listLocalTrash, LOCAL_TRASH_DAYS } from "@/lib/localTrash";
@@ -9,14 +9,8 @@ import { notifyCloudListChanged } from "@/lib/cloudListEvents";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useCloudWorkspaceStore, cloudGroupLabel } from "@/lib/store/useCloudWorkspaceStore";
+import { FILE_ICON } from "@/components/workspace/fileTypes";
 import type { NoteFileType } from "@/lib/fs/fileSystemAccess";
-
-const TYPE_ICON: Record<NoteFileType, typeof FileText> = {
-  md: FileText,
-  txt: File,
-  note: NotebookText,
-  canvas: LayoutGrid,
-};
 
 interface Row {
   key: string;
@@ -163,7 +157,7 @@ export function TrashDialog({ open, onClose }: { open: boolean; onClose: () => v
   }
 
   return (
-    <Dialog open={open} onClose={onClose}>
+    <Dialog open={open} onClose={onClose} label="Trash">
       <div className="p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-ink dark:text-inkDark">Trash</h2>
@@ -191,7 +185,7 @@ export function TrashDialog({ open, onClose }: { open: boolean; onClose: () => v
             <p className="px-3 py-3 text-xs text-graphite dark:text-graphiteDark">The trash is empty.</p>
           )}
           {rows?.map((row) => {
-            const Icon = row.isFolder ? Folder : TYPE_ICON[row.fileType] ?? FileText;
+            const Icon = row.isFolder ? Folder : FILE_ICON[row.fileType];
             const name = row.path.split("/").pop() || row.path;
             const where = [row.groupName, ...row.path.split("/").slice(0, -1)].join(" / ");
             const left = daysLeft(row.deletedAt);
@@ -234,8 +228,7 @@ export function TrashDialog({ open, onClose }: { open: boolean; onClose: () => v
 
         {signedIn && cloudNotSetUp && (
           <p className="text-xs text-graphite dark:text-graphiteDark">
-            The cloud trash isn&apos;t set up on this Z-Note server yet (supabase/cloud_trash.sql), so deleted cloud
-            files are removed right away.
+            The cloud trash isn&apos;t available, so files deleted from the cloud are gone right away.
           </p>
         )}
 

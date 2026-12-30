@@ -33,7 +33,7 @@ export function CustomColorButton({ color, active, onPick }: CustomColorButtonPr
       <button
         ref={buttonRef}
         onClick={toggle}
-        title="Custom color"
+        data-tip="Custom color"
         aria-label="Custom color"
         aria-expanded={!!at}
         className={`h-6 w-6 rounded-full border flex items-center justify-center text-[10px] ${

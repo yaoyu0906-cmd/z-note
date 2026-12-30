@@ -31,6 +31,31 @@ export const CODE_LANGUAGES = [
   "markdown",
 ];
 
+/** How each one is written. */
+export const CODE_LANGUAGE_NAMES: Record<string, string> = {
+  plaintext: "Plain text",
+  javascript: "JavaScript",
+  typescript: "TypeScript",
+  python: "Python",
+  java: "Java",
+  c: "C",
+  cpp: "C++",
+  csharp: "C#",
+  go: "Go",
+  rust: "Rust",
+  php: "PHP",
+  ruby: "Ruby",
+  swift: "Swift",
+  kotlin: "Kotlin",
+  sql: "SQL",
+  shell: "Shell",
+  yaml: "YAML",
+  json: "JSON",
+  xml: "XML",
+  css: "CSS",
+  markdown: "Markdown",
+};
+
 export const ThemedCodeBlock = CodeBlockLowlight.extend({
   addAttributes() {
     return {

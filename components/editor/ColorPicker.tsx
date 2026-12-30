@@ -14,14 +14,14 @@ interface ColorPickerProps {
 
 export function ColorPicker({ open, onClose, currentColor, onSelect, onClear }: ColorPickerProps) {
   return (
-    <Dialog open={open} onClose={onClose} placement="top" size="sm">
+    <Dialog open={open} onClose={onClose} label="Color" placement="top" size="sm">
       <div className="p-4 space-y-4">
         <div className="grid grid-cols-[repeat(7,1.75rem)] justify-between gap-y-2.5">
           {/* The ring sits inside the swatch, so the row keeps lining up with the square below. */}
           {CATPPUCCIN_MOCHA_COLORS.map((c) => (
             <button
               key={c.hex}
-              title={c.name}
+              data-tip={c.name}
               aria-label={c.name}
               onClick={() => {
                 onSelect(c.hex);

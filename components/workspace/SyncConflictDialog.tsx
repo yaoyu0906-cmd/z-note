@@ -33,7 +33,7 @@ export function SyncConflictDialog() {
   // No dismissing by Escape/backdrop: closing without choosing would leave
   // the two copies different with no way to come back to this question.
   return (
-    <Dialog open={conflict !== null} onClose={() => {}}>
+    <Dialog label="Changed in two places" open={conflict !== null} onClose={() => {}}>
       {conflict && (
         <div className="p-5">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-ink dark:text-inkDark">

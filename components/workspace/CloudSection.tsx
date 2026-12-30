@@ -1,49 +1,29 @@
 "use client";
 
-import { useCloudListEvents } from "@/lib/cloudListEvents";
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import {
-  ChevronRight,
-  ChevronDown,
-  Folder,
-  FolderOpen as FolderOpenIcon,
-  FileText,
-  File,
-  NotebookText,
-  LayoutGrid,
-  RefreshCw,
-  Download,
-  CloudOff,
-  Cloud as CloudIcon,
-  FilePlus,
-  FolderPlus,
-} from "lucide-react";
-import { useAuthStore } from "@/lib/store/useAuthStore";
-import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
-import { useSyncStore } from "@/lib/store/useSyncStore";
-import { useCloudWorkspaceStore, cloudGroupLabel, newCloudKey } from "@/lib/store/useCloudWorkspaceStore";
-import { fetchAllCloudEntries, fetchCloudFile, moveCloudEntry, createCloudFile, createCloudFolder, freeCloudPath, CloudNameTakenError, type CloudEntry } from "@/lib/sync";
-import { findLocalLink } from "@/lib/cloudLocal";
-import { followCloudMove } from "@/lib/cloudMoveTabs";
-import { fileNameProblem, withTypeExtension } from "@/lib/fileName";
-import { buildCloudNoteId, isFileSystemAccessSupported } from "@/lib/cloudNote";
-import { pickSaveLocation, writeFile } from "@/lib/fs/fileSystemAccess";
-import { IconButton } from "@/components/ui";
+import { Ellipsis, Folder, FolderOpen, Plus } from "lucide-react";
+import { Fold, useMenu } from "@/components/ui";
 import { CloudContextMenu } from "@/components/workspace/CloudContextMenu";
 import { CloudFolderContextMenu } from "@/components/workspace/CloudFolderContextMenu";
-import { CloudNewItemDialog } from "@/components/workspace/CloudNewItemDialog";
+import { FILE_ICON } from "@/components/workspace/fileTypes";
+import { NewFolderRow, RowAction, TreeHint, TreeRow } from "@/components/workspace/TreeRow";
+import { cloudFolders, newCloudFolder } from "@/lib/cloudCreate";
+import { useCloudListEvents } from "@/lib/cloudListEvents";
+import { findLocalLink } from "@/lib/cloudLocal";
+import { followCloudMove } from "@/lib/cloudMoveTabs";
+import { buildCloudNoteId, parseCloudNoteId } from "@/lib/cloudNote";
 import type { NoteFileType } from "@/lib/fs/fileSystemAccess";
+import type { NewFilePlace } from "@/lib/newFilePlace";
+import { useAuthStore } from "@/lib/store/useAuthStore";
+import { cloudGroupLabel, useCloudWorkspaceStore } from "@/lib/store/useCloudWorkspaceStore";
+import { useSyncStore } from "@/lib/store/useSyncStore";
+import { useUIStore } from "@/lib/store/useUIStore";
+import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
+import { CloudNameTakenError, fetchAllCloudEntries, moveCloudEntry, type CloudEntry } from "@/lib/sync";
+import { noteHref, useActiveNoteId } from "@/lib/useOpenNote";
 
-// Mirrors FileTree's TYPE_ICON — duplicated rather than imported since
-// FileTree's version is a private module constant tied to a local Note,
-// and this section renders directly from cloud rows instead.
-const TYPE_ICON: Record<NoteFileType, typeof FileText> = {
-  md: FileText,
-  txt: File,
-  note: NotebookText,
-  canvas: LayoutGrid,
-};
+type Entry = CloudEntry & { workspaceName: string };
 
 interface CloudNode {
   name: string;
@@ -61,7 +41,7 @@ interface DragPayload {
 
 const DRAG_MIME = "application/x-znote-cloud-item";
 
-function buildTree(entries: CloudEntry[]): CloudNode {
+function buildTree(entries: CloudEntry[]): CloudNode[] {
   const root: CloudNode = { name: "", path: "", isFolder: true, fileType: null, children: [] };
   const byPath = new Map<string, CloudNode>([["", root]]);
 
@@ -84,350 +64,53 @@ function buildTree(entries: CloudEntry[]): CloudNode {
       parent = node;
     }
   }
-  return root;
+  return root.children;
 }
 
 /** Open/closed state is per group AND path: two groups can both contain a
- *  folder called "test", and opening one mustn't open the other. Group
- *  roots start open, everything else closed. */
-function expandKey(workspaceName: string, path: string): string {
-  return `${workspaceName}\u0000${path}`;
-}
+ *  folder called "test", and opening one mustn't open the other. Groups
+ *  start open, everything else closed. */
+const openKey = (group: string, path: string) => `${group}\u0000${path}`;
 
-function isExpanded(expanded: Record<string, boolean>, workspaceName: string, path: string): boolean {
-  return expanded[expandKey(workspaceName, path)] ?? path === "";
-}
+const withoutExtension = (name: string) => name.replace(/\.[^.]+$/, "") || name;
 
-function basename(path: string): string {
-  return path.split("/").pop() ?? path;
-}
-
-/** Matches the local Explorer's inline folder-creation row (FileTree.tsx's
- *  InlineCreateRow) exactly — same placeholder, same submit/cancel
- *  behavior, same styling — rather than a popup. */
-function CloudInlineCreateRow({
-  depth,
-  onSubmit,
-  onCancel,
-}: {
-  depth: number;
-  onSubmit: (name: string) => void;
-  onCancel: () => void;
-}) {
-  const [value, setValue] = useState("");
-  const problem = value.trim() ? fileNameProblem(value) : null;
-  // A bad name keeps the box open with the reason; blur only cancels when empty.
-  const submit = () => (!value.trim() ? onCancel() : problem ? undefined : onSubmit(value.trim()));
-  return (
-    <div>
-      <input
-        autoFocus
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={() => (!value.trim() ? onCancel() : !problem && onSubmit(value.trim()))}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") submit();
-          if (e.key === "Escape") onCancel();
-        }}
-        placeholder="Folder name"
-        style={{ paddingLeft: `${depth * 14 + 28}px` }}
-        className="w-full text-sm bg-white dark:bg-surfaceDark border border-accent dark:border-accentDark rounded-sm py-1 pr-2 outline-none text-ink dark:text-inkDark"
-      />
-      {problem && (
-        <p className="py-0.5 pr-2 text-xs text-red-600 dark:text-red-400" style={{ paddingLeft: `${depth * 14 + 28}px` }}>
-          {problem}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function CloudFileRow({
-  workspaceName,
-  node,
-  onChanged,
-}: {
-  workspaceName: string;
-  node: CloudNode;
-  onChanged: () => void;
-}) {
-  const router = useRouter();
-  const notes = useWorkspaceStore((s) => s.notes);
-  const workspaces = useWorkspaceStore((s) => s.workspaces);
-  const [busy, setBusy] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-
-  const localNote = useMemo(() => {
-    const localWorkspaceId = workspaces.find((w) => w.cloudKey === workspaceName)?.id;
-    if (!localWorkspaceId) return null;
-    return notes.find((n) => n.workspaceId === localWorkspaceId && n.path === node.path) ?? null;
-  }, [notes, workspaces, workspaceName, node.path]);
-
-  const Icon = node.fileType ? TYPE_ICON[node.fileType] : FileText;
-
-  function open() {
-    if (localNote) {
-      const base = localNote.type === "canvas" ? "/canvas" : "/note";
-      router.push(`${base}/${encodeURIComponent(localNote.id)}`);
-      return;
-    }
-    const base = node.fileType === "canvas" ? "/canvas" : "/note";
-    router.push(`${base}/${encodeURIComponent(buildCloudNoteId(workspaceName, node.path))}`);
-  }
-
-  async function handleDownload(e: React.MouseEvent) {
-    e.stopPropagation();
-    const userId = useAuthStore.getState().user?.id;
-    if (!userId) return;
-    setBusy(true);
-    try {
-      const full = await fetchCloudFile(userId, workspaceName, node.path);
-      if (!full || full.content == null) return;
-      const picked = await pickSaveLocation(node.name);
-      if (!picked) return;
-      await writeFile(picked, full.content);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <button
-        onClick={open}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY });
-        }}
-        draggable
-        onDragStart={(e) => {
-          const payload: DragPayload = { workspaceName, path: node.path, isFolder: false };
-          e.dataTransfer.setData(DRAG_MIME, JSON.stringify(payload));
-          e.dataTransfer.effectAllowed = "move";
-        }}
-        className="w-full flex items-center gap-1.5 py-1 pr-2 text-sm hover:bg-accentSoft dark:hover:bg-accentSoftDark group"
-        style={{ paddingLeft: `${8 + node.path.split("/").length * 12}px` }}
-      >
-        <Icon size={14} className="text-graphite dark:text-graphiteDark shrink-0" />
-        <span className="truncate text-ink dark:text-inkDark flex-1 text-left">{node.name}</span>
-        {!localNote && isFileSystemAccessSupported() && (
-          <span
-            role="button"
-            onClick={handleDownload}
-            title="Download locally"
-            className="opacity-0 group-hover:opacity-100 shrink-0 text-graphite dark:text-graphiteDark hover:text-ink dark:hover:text-inkDark"
-          >
-            <Download size={12} className={busy ? "animate-pulse" : ""} />
-          </span>
-        )}
-      </button>
-
-      {menu && (
-        <CloudContextMenu
-          workspaceName={workspaceName}
-          path={node.path}
-          name={node.name}
-          hasLocalCopy={!!localNote}
-          position={menu}
-          onClose={() => setMenu(null)}
-          onChanged={onChanged}
-        />
-      )}
-    </>
-  );
-}
-
-function CloudFolderRow({
-  workspaceName,
-  node,
-  depth,
-  isRoot,
-  expanded,
-  onToggle,
-  onChanged,
-  onNewFile,
-  onNewFolder,
-  creatingFolder,
-  onSubmitFolder,
-  onCancelFolder,
-}: {
-  workspaceName: string;
-  node: CloudNode;
-  depth: number;
-  isRoot: boolean;
-  expanded: Record<string, boolean>;
-  onToggle: (workspaceName: string, path: string) => void;
-  onChanged: () => void;
-  onNewFile: (workspaceName: string, parentPath: string) => void;
-  onNewFolder: (workspaceName: string, parentPath: string) => void;
-  creatingFolder: { workspaceName: string; parentPath: string } | null;
-  onSubmitFolder: (name: string) => void;
-  onCancelFolder: () => void;
-}) {
-  const isOpen = isExpanded(expanded, workspaceName, node.path);
-  const linkedFolderName = useWorkspaceStore((s) => s.workspaces.find((w) => w.cloudKey === workspaceName)?.name ?? null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [dragOver, setDragOver] = useState(false);
-  const [dropError, setDropError] = useState<string | null>(null);
+/**
+ * The Cloud tab. It stays in the page while another tab shows (`hidden`):
+ * "Move to…", the Trash and the New file window use the list it loads.
+ */
+export function CloudSection({ hidden, place }: { hidden: boolean; place: NewFilePlace }) {
   const router = useRouter();
   const pathname = usePathname();
-  const isCreatingHere = creatingFolder?.workspaceName === workspaceName && creatingFolder?.parentPath === node.path;
-
-  async function handleDrop(e: React.DragEvent) {
-    e.preventDefault();
-    setDragOver(false);
-    const raw = e.dataTransfer.getData(DRAG_MIME);
-    if (!raw) return;
-    const payload = JSON.parse(raw) as DragPayload;
-    if (payload.workspaceName !== workspaceName) return;
-    if (payload.path === node.path) return;
-    if (payload.isFolder && (node.path === payload.path || node.path.startsWith(`${payload.path}/`))) return;
-    const name = basename(payload.path);
-    const newPath = node.path ? `${node.path}/${name}` : name;
-    if (newPath === payload.path) return;
-    const userId = useAuthStore.getState().user?.id;
-    if (!userId) return;
-    setDropError(null);
-    // Moving only the cloud copy of something that syncs with this computer
-    // would split them apart (the next save re-uploads the old place).
-    // Same rule as Move to… in the menus: only when there IS a copy here.
-    // A cloud-only item in a group linked to a local folder moves freely
-    // (it used to be refused just for being in that group).
-    const link = findLocalLink(workspaceName, payload.path);
-    if (link?.synced && (payload.isFolder ? link.folderExists : !!link.note)) {
-      setDropError("This syncs with your computer. Move it in your local folder instead; the cloud follows.");
-      return;
-    }
-    try {
-      await moveCloudEntry(userId, workspaceName, payload.path, newPath, payload.isFolder);
-      // Open notes that moved follow (the page too), or their next save
-      // would bring the old name back.
-      followCloudMove(workspaceName, payload.path, workspaceName, newPath, payload.isFolder, pathname ?? "", router.replace);
-      onChanged();
-    } catch (err) {
-      setDropError(err instanceof CloudNameTakenError ? err.message : "Couldn't move it. Try again.");
-      if (!(err instanceof CloudNameTakenError)) console.error("Cloud move failed.", err);
-    }
-  }
-
-  return (
-    <div>
-      <button
-        onClick={() => onToggle(workspaceName, node.path)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY });
-        }}
-        draggable={!isRoot}
-        onDragStart={(e) => {
-          if (isRoot) return;
-          const payload: DragPayload = { workspaceName, path: node.path, isFolder: true };
-          e.dataTransfer.setData(DRAG_MIME, JSON.stringify(payload));
-          e.dataTransfer.effectAllowed = "move";
-        }}
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes(DRAG_MIME)) {
-            e.preventDefault();
-            setDragOver(true);
-          }
-        }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={handleDrop}
-        className={`w-full flex items-center gap-1 py-1 pr-2 text-sm hover:bg-accentSoft dark:hover:bg-accentSoftDark ${
-          dragOver ? "bg-accentSoft dark:bg-accentSoftDark ring-1 ring-accent dark:ring-accentDark" : ""
-        }`}
-        style={{ paddingLeft: `${depth * 12}px` }}
-      >
-        {isOpen ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
-        {isOpen ? (
-          <FolderOpenIcon size={14} className="text-graphite dark:text-graphiteDark shrink-0" />
-        ) : (
-          <Folder size={14} className="text-graphite dark:text-graphiteDark shrink-0" />
-        )}
-        <span className="truncate text-ink dark:text-inkDark">{node.name}</span>
-      </button>
-      {dropError && (
-        <p
-          onClick={() => setDropError(null)}
-          className="py-0.5 pr-2 text-xs text-red-600 dark:text-red-400 cursor-pointer"
-          style={{ paddingLeft: `${depth * 12 + 16}px` }}
-          title="Dismiss"
-        >
-          {dropError}
-        </p>
-      )}
-
-      {menu && (
-        <CloudFolderContextMenu
-          workspaceName={workspaceName}
-          path={node.path}
-          name={node.name}
-          isRoot={isRoot}
-          linkedFolderName={isRoot ? linkedFolderName : null}
-          position={menu}
-          onClose={() => setMenu(null)}
-          onChanged={onChanged}
-          onNewFile={(parentPath) => onNewFile(workspaceName, parentPath)}
-          onNewFolder={(parentPath) => onNewFolder(workspaceName, parentPath)}
-        />
-      )}
-
-      {isOpen && (
-        <div>
-          {isCreatingHere && <CloudInlineCreateRow depth={depth + 1} onSubmit={onSubmitFolder} onCancel={onCancelFolder} />}
-          {node.children.map((child) =>
-            child.isFolder ? (
-              <CloudFolderRow
-                key={child.path}
-                workspaceName={workspaceName}
-                node={child}
-                depth={depth + 1}
-                isRoot={false}
-                expanded={expanded}
-                onToggle={onToggle}
-                onChanged={onChanged}
-                onNewFile={onNewFile}
-                onNewFolder={onNewFolder}
-                creatingFolder={creatingFolder}
-                onSubmitFolder={onSubmitFolder}
-                onCancelFolder={onCancelFolder}
-              />
-            ) : (
-              <CloudFileRow key={child.path} workspaceName={workspaceName} node={child} onChanged={onChanged} />
-            )
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function CloudSection() {
-  const router = useRouter();
-  const status = useAuthStore((s) => s.status);
+  const activeId = useActiveNoteId();
+  const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.user?.id);
-  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const workspaces = useWorkspaceStore((s) => s.workspaces);
-  const [entries, setEntries] = useState<(CloudEntry & { workspaceName: string })[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [newItem, setNewItem] = useState<{ workspaceName: string; parentPath: string; choose?: boolean } | null>(null);
-  const [creatingFolder, setCreatingFolder] = useState<{ workspaceName: string; parentPath: string } | null>(null);
+  const notes = useWorkspaceStore((s) => s.notes);
+  const cloudNames = useCloudWorkspaceStore((s) => s.names);
+  const namingIn = useUIStore((s) => s.namingFolderIn);
+  const { openNewFileDialog, rememberPlace, setNamingFolderIn } = useUIStore.getState();
+
+  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [dropKey, setDropKey] = useState<string | null>(null);
+  const { menu, close, openAt, openFrom } = useMenu<{ group: string; node: CloudNode; hasLocalCopy: boolean }>();
 
   function refresh() {
     if (!userId) return;
-    setLoading(true);
     fetchAllCloudEntries(userId)
-      .then(setEntries)
-      .catch(() => setEntries([]))
-      .finally(() => setLoading(false));
+      .then((list) => {
+        setEntries(list);
+        setFailed(false);
+      })
+      .catch(() => setFailed(true));
   }
 
-  const cloudNames = useCloudWorkspaceStore((s) => s.names);
   useEffect(() => {
-    if (status === "signed-in" && userId) useCloudWorkspaceStore.getState().loadNames();
-  }, [status, userId]);
+    if (signedIn && userId) void useCloudWorkspaceStore.getState().loadNames();
+    else setEntries(null);
+  }, [signedIn, userId]);
 
   // Reload the list on sign-in and whenever what's synced changes. Those
   // changes come in bursts after a page load (one per open folder), so
@@ -435,171 +118,248 @@ export function CloudSection() {
   const syncedEntries = useSyncStore((s) => s.syncedEntries);
   const cloudListVersion = useCloudListEvents((s) => s.version);
   useEffect(() => {
-    if (status !== "signed-in" || !userId) return;
+    if (!signedIn || !userId) return;
     const timer = setTimeout(refresh, 300);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, userId, syncedEntries, cloudListVersion]);
+  }, [signedIn, userId, syncedEntries, cloudListVersion]);
 
-  const byWorkspace = new Map<string, (CloudEntry & { workspaceName: string })[]>();
-  for (const entry of entries ?? []) {
-    const list = byWorkspace.get(entry.workspaceName) ?? [];
-    list.push(entry);
-    byWorkspace.set(entry.workspaceName, list);
-  }
+  const groups = useMemo(() => {
+    const byGroup = new Map<string, Entry[]>();
+    for (const entry of entries ?? []) {
+      const list = byGroup.get(entry.workspaceName);
+      if (list) list.push(entry);
+      else byGroup.set(entry.workspaceName, [entry]);
+    }
+    return [...byGroup].map(([key, list]) => ({ key, children: buildTree(list) }));
+  }, [entries]);
 
   // Shown names; same-named groups (e.g. two folders called "Notes") get a
   // counter so they can be told apart.
-  const labels = new Map<string, string>();
+  const labels: Record<string, string> = {};
   const seen = new Map<string, number>();
-  for (const key of byWorkspace.keys()) {
+  for (const { key } of groups) {
     const base = cloudGroupLabel(cloudNames, workspaces, key);
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    labels.set(key, n === 1 ? base : `${base} (${n})`);
+    labels[key] = n === 1 ? base : `${base} (${n})`;
   }
-  // Shared so "Move to…" and the Trash name groups the same way.
-  const labelsKey = JSON.stringify([...labels]);
+  // Shared so every other list names the groups the same way.
+  const labelsKey = JSON.stringify(labels);
   useEffect(() => {
-    useCloudWorkspaceStore.getState().setShownLabels(Object.fromEntries(JSON.parse(labelsKey)));
+    useCloudWorkspaceStore.getState().setShownLabels(JSON.parse(labelsKey));
   }, [labelsKey]);
+  useEffect(() => {
+    useCloudWorkspaceStore.setState({ groupFolders: entries && cloudFolders(entries) });
+  }, [entries]);
 
-  if (status !== "signed-in") return null;
-
-  function toggle(workspaceName: string, path: string) {
-    setExpanded((prev) => ({ ...prev, [expandKey(workspaceName, path)]: !isExpanded(prev, workspaceName, path) }));
+  const isOpen = (group: string, path: string) => opened[openKey(group, path)] ?? path === "";
+  const setOpen = (group: string, path: string, open: boolean) => setOpened((o) => ({ ...o, [openKey(group, path)]: open }));
+  function reveal(group: string, path: string) {
+    const parts = path ? path.split("/") : [];
+    for (let i = 0; i <= parts.length; i++) setOpen(group, parts.slice(0, i).join("/"), true);
   }
 
-  /** Cloud key new cloud-only items go into: the active folder's group,
-   *  else the first group listed, else a new group. */
-  function defaultWorkspaceName(): string {
-    const active = workspaces.find((w) => w.id === activeWorkspaceId);
-    if (active?.cloudKey) return active.cloudKey;
-    const first = [...byWorkspace.keys()][0];
-    if (first) return first;
-    const fresh = newCloudKey(crypto.randomUUID());
-    useCloudWorkspaceStore.getState().renameGroup(fresh, "My Files");
-    return fresh;
+  // Opening a cloud file (from anywhere) shows it in the list, and new
+  // cloud files go next to it.
+  useEffect(() => {
+    const at = activeId ? parseCloudNoteId(activeId) : null;
+    if (!at) return;
+    const folder = at.path.includes("/") ? at.path.slice(0, at.path.lastIndexOf("/")) : "";
+    reveal(at.workspaceName, folder);
+    rememberPlace({ kind: "cloud", group: at.workspaceName, folderPath: folder });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
+
+  if (!signedIn) return null;
+
+  const here = (group: string, folderPath: string): NewFilePlace => ({ kind: "cloud", group, folderPath });
+  function nameFolderIn(group: string, path: string) {
+    reveal(group, path);
+    setNamingFolderIn(here(group, path));
   }
 
-  function startCreatingFolder(workspaceName: string, parentPath: string) {
-    setCreatingFolder({ workspaceName, parentPath });
-    if (parentPath && !isExpanded(expanded, workspaceName, parentPath)) toggle(workspaceName, parentPath);
+  function newFolderRow(group: string | null, path: string, depth: number) {
+    if (namingIn?.kind !== "cloud" || namingIn.group !== group || namingIn.folderPath !== path) return null;
+    return (
+      <NewFolderRow
+        depth={depth}
+        onCancel={() => setNamingFolderIn(null)}
+        onSubmit={async (name) => {
+          setNamingFolderIn(null);
+          setError(null);
+          try {
+            await newCloudFolder(group, path, name);
+            if (group) rememberPlace(here(group, path ? `${path}/${name}` : name));
+          } catch (err) {
+            setError("Couldn't make the folder. Try again.");
+            console.error("Cloud folder create failed.", err);
+          }
+        }}
+      />
+    );
   }
 
-  async function submitCreateFolder(name: string) {
-    if (!creatingFolder || !userId) return;
-    const { workspaceName, parentPath } = creatingFolder;
-    setCreatingFolder(null);
-    const path = parentPath ? `${parentPath}/${name}` : name;
+  async function handleDrop(group: string, folderPath: string, payload: DragPayload) {
+    if (payload.workspaceName !== group || payload.path === folderPath) return;
+    if (payload.isFolder && folderPath.startsWith(`${payload.path}/`)) return;
+    const name = payload.path.split("/").pop()!;
+    const newPath = folderPath ? `${folderPath}/${name}` : name;
+    if (newPath === payload.path || !userId) return;
     setError(null);
-    try {
-      await createCloudFolder(userId, workspaceName, path);
-    } catch (err) {
-      setError("Couldn't create the folder. Try again.");
-      console.error("Cloud folder create failed.", err);
+    // Moving only the cloud copy of something that syncs with this computer
+    // would split them apart (the next save re-uploads the old place).
+    // Same rule as Move to… in the menus: only when there IS a copy here.
+    const link = findLocalLink(group, payload.path);
+    if (link?.synced && (payload.isFolder ? link.folderExists : !!link.note)) {
+      setError("This syncs with your computer. Move it in your local folder instead; the cloud follows.");
+      return;
     }
-    refresh();
+    try {
+      await moveCloudEntry(userId, group, payload.path, newPath, payload.isFolder);
+      // Open notes that moved follow (the page too), or their next save
+      // would bring the old name back.
+      followCloudMove(group, payload.path, group, newPath, payload.isFolder, pathname ?? "", router.replace);
+      refresh();
+    } catch (err) {
+      setError(err instanceof CloudNameTakenError ? err.message : "Couldn't move it. Try again.");
+      if (!(err instanceof CloudNameTakenError)) console.error("Cloud move failed.", err);
+    }
   }
 
-  async function handleCreateFile(name: string, fileType: NoteFileType, groupKey?: string) {
-    if (!newItem || !userId) return;
-    // The extension is what tells every other part of the app (and other
-    // devices) what kind of file it is, so it's always added.
-    const fileName = withTypeExtension(name, fileType);
-    const wanted = newItem.parentPath ? `${newItem.parentPath}/${fileName}` : fileName;
-    const workspaceName = groupKey ?? newItem.workspaceName;
-    setError(null);
-    setNewItem(null);
-    try {
-      // A taken name becomes "name (2)", like new local files.
-      const path = await freeCloudPath(userId, workspaceName, wanted);
-      await createCloudFile(userId, workspaceName, path, fileType);
-      refresh();
-      // Open it straight away, like a new local file.
-      const base = fileType === "canvas" ? "/canvas" : "/note";
-      router.push(`${base}/${encodeURIComponent(buildCloudNoteId(workspaceName, path))}`);
-    } catch (err) {
-      setError(err instanceof CloudNameTakenError ? err.message : "Couldn't create the file. Try again.");
-      console.error("Cloud file create failed.", err);
-      refresh();
-    }
+  const draggable = (group: string, node: CloudNode) => ({
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => {
+      e.stopPropagation();
+      const payload: DragPayload = { workspaceName: group, path: node.path, isFolder: node.isFolder };
+      e.dataTransfer.setData(DRAG_MIME, JSON.stringify(payload));
+      e.dataTransfer.effectAllowed = "move";
+    },
+  });
+
+  function folderRow(group: string, node: CloudNode, depth: number) {
+    const isRoot = node.path === "";
+    const open = isOpen(group, node.path);
+    const key = openKey(group, node.path);
+    const data = { group, node, hasLocalCopy: false };
+    return (
+      <div key={key}>
+        <TreeRow
+          depth={depth}
+          kind={isRoot ? "root" : "item"}
+          label={node.name}
+          icon={isRoot ? undefined : open ? FolderOpen : Folder}
+          open={open}
+          target={place.kind === "cloud" && place.group === group && place.folderPath === node.path}
+          held={!!menu && menu.data.group === group && menu.data.node.path === node.path}
+          dropping={dropKey === key}
+          onPress={() => {
+            setOpen(group, node.path, !open);
+            rememberPlace(here(group, node.path));
+          }}
+          {...(isRoot ? {} : draggable(group, node))}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes(DRAG_MIME)) return;
+            e.preventDefault();
+            if (dropKey !== key) setDropKey(key);
+          }}
+          onDragLeave={() => setDropKey(null)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDropKey(null);
+            const raw = e.dataTransfer.getData(DRAG_MIME);
+            if (raw) void handleDrop(group, node.path, JSON.parse(raw) as DragPayload);
+          }}
+          onContextMenu={(e) => openAt(e, data)}
+          actions={
+            <>
+              <RowAction label="New file here" icon={Plus} onClick={() => openNewFileDialog(here(group, node.path))} />
+              <RowAction label="More" icon={Ellipsis} onClick={(e) => openFrom(e, data)} />
+            </>
+          }
+        />
+        <Fold open={open}>
+          {newFolderRow(group, node.path, depth + 1)}
+          {node.children.map((child) => (child.isFolder ? folderRow(group, child, depth + 1) : fileRow(group, child, depth + 1)))}
+          {node.children.length === 0 && <TreeHint depth={depth + 1}>Empty</TreeHint>}
+        </Fold>
+      </div>
+    );
+  }
+
+  function fileRow(group: string, node: CloudNode, depth: number) {
+    // A copy on this computer opens instead: it's the one that saves to both.
+    const localId = workspaces.find((w) => w.cloudKey === group)?.id;
+    const localNote = localId ? notes.find((n) => n.workspaceId === localId && n.path === node.path) : undefined;
+    const id = localNote?.id ?? buildCloudNoteId(group, node.path);
+    const data = { group, node, hasLocalCopy: !!localNote };
+    return (
+      <TreeRow
+        key={node.path}
+        depth={depth}
+        label={withoutExtension(node.name)}
+        icon={FILE_ICON[node.fileType ?? "md"]}
+        active={activeId === id}
+        held={!!menu && menu.data.group === group && menu.data.node.path === node.path}
+        onPress={() => router.push(noteHref(id, node.fileType))}
+        {...draggable(group, node)}
+        onContextMenu={(e) => openAt(e, data)}
+        actions={<RowAction label="More" icon={Ellipsis} onClick={(e) => openFrom(e, data)} />}
+      />
+    );
   }
 
   return (
-    <div className="px-3 mb-4">
-      <div className="flex items-center justify-between mb-2">
-        <p className="text-xs font-semibold uppercase tracking-wide text-graphite dark:text-graphiteDark flex items-center gap-1.5">
-          <CloudIcon size={12} />
-          Cloud
-        </p>
-        <div className="flex items-center gap-0.5">
-          <IconButton label="New cloud file" onClick={() => setNewItem({ workspaceName: defaultWorkspaceName(), parentPath: "", choose: true })}>
-            <FilePlus size={13} />
-          </IconButton>
-          <IconButton label="New cloud folder" onClick={() => startCreatingFolder(defaultWorkspaceName(), "")}>
-            <FolderPlus size={13} />
-          </IconButton>
-          <IconButton label="Refresh cloud files" onClick={refresh}>
-            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-          </IconButton>
-        </div>
-      </div>
+    <div hidden={hidden}>
       {error && (
-        <p onClick={() => setError(null)} title="Dismiss" className="mb-2 text-xs text-red-600 dark:text-red-400 cursor-pointer">
+        <button type="button" onClick={() => setError(null)} data-tip="Dismiss" className="w-full px-2 py-1 text-left text-xs text-red-600 dark:text-red-400">
           {error}
+        </button>
+      )}
+      {newFolderRow(null, "", 0)}
+      {entries === null && !failed && <TreeHint depth={0}>Loading…</TreeHint>}
+      {failed && (
+        <div className="px-2 py-1 text-[13px] text-graphite dark:text-graphiteDark">
+          <p>Couldn&apos;t load your cloud files.</p>
+          <button type="button" onClick={refresh} className="text-accent hover:underline dark:text-accentDark">
+            Try again
+          </button>
+        </div>
+      )}
+      {entries !== null && groups.length === 0 && !namingIn && (
+        <p className="px-2 py-1 text-[13px] text-graphite dark:text-graphiteDark">
+          Nothing in the cloud yet. New files you make in this tab are saved to your account.
         </p>
       )}
+      {groups.map(({ key, children }) =>
+        folderRow(key, { name: labels[key], path: "", isFolder: true, fileType: null, children }, 0)
+      )}
 
-      <div className="border border-line dark:border-lineDark rounded-md overflow-hidden py-1">
-        {creatingFolder?.parentPath === "" && !byWorkspace.has(creatingFolder.workspaceName) && (
-          <CloudInlineCreateRow depth={0} onSubmit={submitCreateFolder} onCancel={() => setCreatingFolder(null)} />
-        )}
-        {entries !== null && byWorkspace.size === 0 && !creatingFolder && (
-          <p className="flex items-center gap-1.5 px-3 py-2 text-xs text-graphite dark:text-graphiteDark">
-            <CloudOff size={12} className="shrink-0" />
-            Nothing synced yet.
-          </p>
-        )}
-        {[...byWorkspace.entries()].map(([workspaceName, wsEntries]) => {
-          const tree = buildTree(wsEntries);
-          return (
-            <CloudFolderRow
-              key={workspaceName}
-              workspaceName={workspaceName}
-              node={{ name: labels.get(workspaceName) ?? workspaceName, path: "", isFolder: true, fileType: null, children: tree.children }}
-              depth={0}
-              isRoot
-              expanded={expanded}
-              onToggle={toggle}
-              onChanged={refresh}
-              onNewFile={(ws, parentPath) => setNewItem({ workspaceName: ws, parentPath })}
-              onNewFolder={startCreatingFolder}
-              creatingFolder={creatingFolder}
-              onSubmitFolder={submitCreateFolder}
-              onCancelFolder={() => setCreatingFolder(null)}
-            />
-          );
-        })}
-      </div>
-
-      <CloudNewItemDialog
-        open={newItem !== null}
-        kind="file"
-        onClose={() => setNewItem(null)}
-        onCreate={handleCreateFile}
-        groups={
-          newItem?.choose
-            ? [
-                ...(labels.has(newItem.workspaceName)
-                  ? []
-                  : [{ key: newItem.workspaceName, label: cloudGroupLabel(cloudNames, workspaces, newItem.workspaceName) }]),
-                ...[...labels.entries()].map(([key, label]) => ({ key, label })),
-              ]
-            : undefined
-        }
-        defaultGroup={newItem?.workspaceName}
-      />
+      {menu && !menu.data.node.isFolder && (
+        <CloudContextMenu
+          workspaceName={menu.data.group}
+          path={menu.data.node.path}
+          name={menu.data.node.name}
+          hasLocalCopy={menu.data.hasLocalCopy}
+          position={menu}
+          onClose={close}
+          onChanged={refresh}
+        />
+      )}
+      {menu && menu.data.node.isFolder && (
+        <CloudFolderContextMenu
+          workspaceName={menu.data.group}
+          path={menu.data.node.path}
+          name={menu.data.node.name}
+          isRoot={menu.data.node.path === ""}
+          linkedFolderName={menu.data.node.path === "" ? workspaces.find((w) => w.cloudKey === menu.data.group)?.name ?? null : null}
+          position={menu}
+          onClose={close}
+          onChanged={refresh}
+          onNewFile={(parentPath) => openNewFileDialog(here(menu.data.group, parentPath))}
+          onNewFolder={(parentPath) => nameFolderIn(menu.data.group, parentPath)}
+        />
+      )}
     </div>
   );
 }

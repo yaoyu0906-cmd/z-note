@@ -145,7 +145,7 @@ export default function ViewLinkPage({ params }: { params: { token: string } }) 
                 <button
                   key={entry.id}
                   onClick={() => setSelectedId(entry.id)}
-                  title={entry.path}
+                  data-tip={entry.path}
                   className={
                     "w-full flex items-center gap-2 px-3 py-1.5 text-left text-sm truncate " +
                     (entry.id === selectedId

@@ -117,7 +117,7 @@ export function EditableFilename({ path, type, onRename }: EditableFilenameProps
         setEditing(true);
       }}
       className="group flex items-center gap-1.5 text-left"
-      title="Click to rename"
+      data-tip="Rename or move"
     >
       <span className="text-sm text-graphite dark:text-graphiteDark font-mono">{path}</span>
       <Pencil

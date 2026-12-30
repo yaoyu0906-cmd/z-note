@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Logo } from "@/components/ui";
 
 /** Any address that isn't a Z-Note page. Matches the app's look instead
  *  of the plain default 404, with a way back. */
@@ -6,7 +7,9 @@ export default function NotFound() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-paper dark:bg-paperDark px-6">
       <div className="max-w-sm text-center">
-        <p className="text-sm font-semibold text-ink dark:text-inkDark">Z-Note</p>
+        <Link href="/" aria-label="Home" className="zn-home inline-block">
+          <Logo size={48} />
+        </Link>
         <h1 className="mt-4 text-2xl font-semibold text-ink dark:text-inkDark">Page not found</h1>
         <p className="mt-2 text-sm text-graphite dark:text-graphiteDark">
           There&apos;s nothing at this address. It may have been mistyped, or the link is out of date.

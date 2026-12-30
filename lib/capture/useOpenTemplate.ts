@@ -32,7 +32,7 @@ export function useOpenTemplate() {
       const note = useWorkspaceStore.getState().notes.find((n) => n.id === result.noteId);
       if (!note) return;
       useTabsStore.getState().openTab(note);
-      useWorkspaceStore.getState().touchRecent(note.id);
+      useWorkspaceStore.getState().touchRecent(note);
       useUIStore.getState().requestFocusAtEnd(note.id);
       router.push(`/note/${encodeURIComponent(note.id)}`);
     } finally {

@@ -5,10 +5,10 @@ test.describe("Settings → Canvas", () => {
     await page.goto("/settings");
     await page.getByRole("button", { name: "Canvas" }).click();
 
-    await expect(page.getByText("Change to Move after using tools")).toBeVisible();
-    await expect(page.getByText("Arrow-key pan")).toBeVisible();
-    await expect(page.getByText("Pan amount (px)")).toBeVisible();
-    await expect(page.getByText("Move Tool")).toBeVisible();
+    await expect(page.getByText("Go back to Move after using a tool")).toBeVisible();
+    await expect(page.getByText("Arrow keys move the view")).toBeVisible();
+    await expect(page.getByText("How far, in pixels")).toBeVisible();
+    await expect(page.locator("li", { hasText: "Lasso" })).toBeVisible();
     await expect(page.getByText("V", { exact: true })).toBeVisible();
   });
 
@@ -16,7 +16,7 @@ test.describe("Settings → Canvas", () => {
     await page.goto("/settings");
     await page.getByRole("button", { name: "Canvas" }).click();
 
-    const row = page.locator("li", { hasText: "Lasso Tool" });
+    const row = page.locator("li", { hasText: "Lasso" });
     await row.getByRole("button", { name: "Change" }).click();
     await page.keyboard.press("KeyQ");
 

@@ -41,7 +41,7 @@ function Swatch({ color, active, onClick, title }: { color: string; active: bool
   return (
     <button
       onClick={onClick}
-      title={title}
+      data-tip={title}
       aria-label={title}
       className={`h-6 w-6 rounded-full border ${active ? "ring-2 ring-accent dark:ring-accentDark ring-offset-1 ring-offset-white dark:ring-offset-surfaceDark" : edge}`}
       style={{
@@ -137,7 +137,7 @@ export function CanvasPropertiesPanel({
 
   return (
     <div data-zn-panel className="w-56 shrink-0 border-l border-line dark:border-lineDark bg-white dark:bg-surfaceDark overflow-y-auto zn-scroll p-3 space-y-4">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-graphite dark:text-graphiteDark">
+      <p className="text-[11px] font-semibold text-graphite dark:text-graphiteDark">
         {hasSelection ? `${selectedElements.length} selected` : "Style"}
       </p>
 
@@ -240,21 +240,21 @@ export function CanvasPropertiesPanel({
           <p className="text-xs text-graphite dark:text-graphiteDark">Table</p>
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-graphite dark:text-graphiteDark w-10">Rows</span>
-            <button onClick={() => changeTableSize(single, single.rows - 1, single.cols)} className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => changeTableSize(single, single.rows - 1, single.cols)} aria-label="Remove a row" data-tip="Remove a row" className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <Minus size={12} />
             </button>
             <span className="text-xs text-ink dark:text-inkDark w-4 text-center">{single.rows}</span>
-            <button onClick={() => changeTableSize(single, single.rows + 1, single.cols)} className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => changeTableSize(single, single.rows + 1, single.cols)} aria-label="Add a row" data-tip="Add a row" className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <Plus size={12} />
             </button>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-graphite dark:text-graphiteDark w-10">Cols</span>
-            <button onClick={() => changeTableSize(single, single.rows, single.cols - 1)} className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => changeTableSize(single, single.rows, single.cols - 1)} aria-label="Remove a column" data-tip="Remove a column" className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <Minus size={12} />
             </button>
             <span className="text-xs text-ink dark:text-inkDark w-4 text-center">{single.cols}</span>
-            <button onClick={() => changeTableSize(single, single.rows, single.cols + 1)} className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => changeTableSize(single, single.rows, single.cols + 1)} aria-label="Add a column" data-tip="Add a column" className="h-6 w-6 flex items-center justify-center rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <Plus size={12} />
             </button>
           </div>
@@ -276,7 +276,7 @@ export function CanvasPropertiesPanel({
 
       {showFileLinkControls && single?.type === "file-link" && (
         <div className="space-y-1.5 pt-2 border-t border-line dark:border-lineDark">
-          <p className="text-xs text-graphite dark:text-graphiteDark truncate" title={single.fileName}>{single.fileName}</p>
+          <p className="text-xs text-graphite dark:text-graphiteDark truncate" data-tip-cut={single.fileName}>{single.fileName}</p>
           <button
             onClick={() => onRelocateFileLink(single)}
             className="w-full flex items-center justify-center gap-1.5 h-7 rounded border border-line dark:border-lineDark text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark text-xs"
@@ -284,7 +284,7 @@ export function CanvasPropertiesPanel({
             <FolderSearch size={13} /> Locate file…
           </button>
           <p className="text-[10px] text-graphite dark:text-graphiteDark">
-            If this link stops opening (e.g. after reloading in a browser without persistent file access), relocate it here.
+            Link not opening? Pick the file again.
           </p>
         </div>
       )}
@@ -293,16 +293,16 @@ export function CanvasPropertiesPanel({
         <div className="space-y-1.5 pt-2 border-t border-line dark:border-lineDark">
           <p className="text-xs text-graphite dark:text-graphiteDark">Arrange</p>
           <div className="grid grid-cols-4 gap-1">
-            <button onClick={() => onReorder("front")} title="Bring to front" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => onReorder("front")} data-tip="Bring to front" aria-label="Bring to front" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <BringToFront size={13} />
             </button>
-            <button onClick={() => onReorder("forward")} title="Bring forward" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => onReorder("forward")} data-tip="Bring forward" aria-label="Bring forward" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <ChevronUp size={13} />
             </button>
-            <button onClick={() => onReorder("backward")} title="Send backward" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => onReorder("backward")} data-tip="Send backward" aria-label="Send backward" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <ChevronDown size={13} />
             </button>
-            <button onClick={() => onReorder("back")} title="Send to back" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
+            <button onClick={() => onReorder("back")} data-tip="Send to back" aria-label="Send to back" className="flex items-center justify-center h-7 rounded border border-line dark:border-lineDark text-graphite dark:text-graphiteDark hover:bg-accentSoft dark:hover:bg-accentSoftDark">
               <SendToBack size={13} />
             </button>
           </div>

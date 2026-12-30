@@ -75,7 +75,7 @@ export function OutlinePanel({
   return (
     <aside className="w-52 shrink-0 border-l border-line dark:border-lineDark bg-white dark:bg-surfaceDark flex flex-col min-h-0">
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-line dark:border-lineDark">
-        <span className="text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Outline</span>
+        <span className="text-[11px] text-graphite dark:text-graphiteDark">Outline</span>
         <button onClick={onClose} aria-label="Hide outline" className="text-graphite dark:text-graphiteDark hover:text-ink dark:hover:text-inkDark">
           <X size={12} />
         </button>
@@ -88,7 +88,7 @@ export function OutlinePanel({
           <button
             key={`${h.at}-${i}`}
             onClick={() => onJump(h, i)}
-            title={h.text}
+            data-tip-cut={h.text}
             style={{ paddingLeft: 12 + (h.level - minLevel) * 12 }}
             className={`block w-full text-left pr-3 py-0.5 truncate hover:bg-accentSoft dark:hover:bg-accentSoftDark ${
               h.level === minLevel ? "text-sm text-ink dark:text-inkDark" : "text-xs text-graphite dark:text-graphiteDark"

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
-import { Button, Input } from "@/components/ui";
+import { Button, Input, Logo } from "@/components/ui";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -58,17 +58,19 @@ export default function LoginPage() {
   return (
     <div className="h-screen flex items-center justify-center bg-paper dark:bg-paperDark px-4">
       <div className="w-full max-w-sm space-y-6">
-        <div className="text-center space-y-1">
+        <div className="flex flex-col items-center gap-1 text-center">
+          <a href="/" aria-label="Home" className="zn-home mb-2">
+            <Logo size={56} letters="zn" />
+          </a>
           <h1 className="text-lg font-semibold text-ink dark:text-inkDark">Z-Note</h1>
           <p className="text-sm text-graphite dark:text-graphiteDark">
-            {mode === "login" ? "Log in to sync across devices" : "Create an account to sync across devices"}
+            {mode === "login" ? "Log in to open your files on any device" : "Create an account to open your files on any device"}
           </p>
         </div>
 
         {!isSupabaseConfigured() ? (
           <div className="rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark p-4 text-sm text-graphite dark:text-graphiteDark">
-            Cloud sync isn't set up for this instance of Z-Note yet. You can still use Z-Note fully
-            offline with no account —{" "}
+            Accounts aren't available here. Z-Note works without one, so you can{" "}
             <a href="/" className="text-accent dark:text-accentDark hover:underline">
               go back
             </a>

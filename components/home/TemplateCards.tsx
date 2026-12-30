@@ -6,7 +6,7 @@ import { Button } from "@/components/ui";
 import { useOpenTemplate } from "@/lib/capture/useOpenTemplate";
 
 const CARD =
-  "text-left rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark p-3 hover:border-accent transition-colors";
+  "flex items-center gap-1.5 text-left text-sm font-medium text-ink dark:text-inkDark rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark p-3 hover:border-accent transition-colors";
 
 export function TemplateCards() {
   const { openDailyNote, openTodo, needsFolder, connect } = useOpenTemplate();
@@ -21,18 +21,13 @@ export function TemplateCards() {
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <button type="button" onClick={() => void openDailyNote()} className={CARD}>
-          <p className="flex items-center gap-1.5 text-sm font-medium text-ink dark:text-inkDark">
-            <CalendarDays size={14} className="text-accent dark:text-accentDark shrink-0" />
-            Daily Note
-          </p>
-          <p className="text-xs text-graphite dark:text-graphiteDark mt-1 h-4">{today}</p>
+          <CalendarDays size={14} className="text-accent dark:text-accentDark shrink-0" />
+          Daily Note
+          <span className="ml-auto truncate text-xs font-normal text-graphite dark:text-graphiteDark">{today}</span>
         </button>
         <button type="button" onClick={() => void openTodo()} className={CARD}>
-          <p className="flex items-center gap-1.5 text-sm font-medium text-ink dark:text-inkDark">
-            <ListChecks size={14} className="text-accent dark:text-accentDark shrink-0" />
-            To-do
-          </p>
-          <p className="text-xs text-graphite dark:text-graphiteDark mt-1 h-4">Your list</p>
+          <ListChecks size={14} className="text-accent dark:text-accentDark shrink-0" />
+          To-do
         </button>
       </div>
       {needsFolder && (

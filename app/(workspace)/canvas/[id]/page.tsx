@@ -36,7 +36,7 @@ export default function CanvasPage() {
     if (!note) return;
     openTab(note);
     setActiveTab(note.id);
-    touchRecent(note.id);
+    touchRecent(note);
     // Cloud and shared notes are listed in Recent by name.
     if (isCloudOnly) useCloudPinsStore.getState().remember({ id: note.id, title: note.title, type: note.type });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -46,7 +46,7 @@ export default function CanvasPage() {
     return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{isSharedWithMe ? "Loading shared canvas…" : "Loading from the cloud…"}</div>;
   }
   if (remote.unavailable) {
-    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{remote.error ?? "This canvas isn't available — it may have been removed from the cloud."}</div>;
+    return <div className="flex h-full items-center justify-center text-sm text-graphite dark:text-graphiteDark">{remote.error ?? "This canvas isn't available. It may have been removed from the cloud."}</div>;
   }
   if (missing) return <MissingNoteMessage state={missing} kind="canvas" />;
   if (!note) return null;

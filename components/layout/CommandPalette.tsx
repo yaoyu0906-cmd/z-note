@@ -83,16 +83,16 @@ interface CommandCtx {
 }
 
 const COMMANDS: { id: string; label: string; run: (ctx: CommandCtx) => void }[] = [
-  { id: "cmd-new-note", label: "New Note…", run: ({ openNewFile }) => openNewFile() },
-  { id: "cmd-quick-note", label: "New Quick Note", run: ({ openQuickNote }) => openQuickNote() },
-  { id: "cmd-scratch-pad", label: "Scratch Pad", run: ({ openScratchPad }) => openScratchPad() },
-  { id: "cmd-save", label: "Save Note", run: ({ save }) => save() },
-  { id: "cmd-open-folder", label: "Add Workspace Folder…", run: ({ addWorkspace }) => addWorkspace() },
-  { id: "cmd-toggle-sidebar", label: "Toggle Sidebar", run: ({ toggleSidebar }) => toggleSidebar() },
-  { id: "cmd-toggle-theme", label: "Toggle Light/Dark Theme", run: ({ toggleTheme }) => toggleTheme() },
-  { id: "cmd-split-editor", label: "Toggle Split Editor", run: ({ toggleSplit }) => toggleSplit() },
-  { id: "cmd-settings", label: "Open Settings", run: ({ router }) => router.push("/settings") },
-  { id: "cmd-home", label: "Go to Home", run: ({ router }) => router.push("/") },
+  { id: "cmd-new-note", label: "New file…", run: ({ openNewFile }) => openNewFile() },
+  { id: "cmd-quick-note", label: "New quick note", run: ({ openQuickNote }) => openQuickNote() },
+  { id: "cmd-scratch-pad", label: "Scratch pad", run: ({ openScratchPad }) => openScratchPad() },
+  { id: "cmd-save", label: "Save", run: ({ save }) => save() },
+  { id: "cmd-open-folder", label: "Open a folder…", run: ({ addWorkspace }) => addWorkspace() },
+  { id: "cmd-toggle-sidebar", label: "Show or hide the sidebar", run: ({ toggleSidebar }) => toggleSidebar() },
+  { id: "cmd-toggle-theme", label: "Switch light or dark theme", run: ({ toggleTheme }) => toggleTheme() },
+  { id: "cmd-split-editor", label: "Split the editor", run: ({ toggleSplit }) => toggleSplit() },
+  { id: "cmd-settings", label: "Settings", run: ({ router }) => router.push("/settings") },
+  { id: "cmd-home", label: "Home", run: ({ router }) => router.push("/") },
 ];
 
 export function CommandPalette() {
@@ -275,7 +275,7 @@ export function CommandPalette() {
   }
 
   return (
-    <Dialog open={open} onClose={close} placement="top">
+    <Dialog open={open} onClose={close} label="Search and commands" placement="top">
       <div className="p-2">
         <Input
           autoFocus
@@ -288,7 +288,7 @@ export function CommandPalette() {
       <div ref={listRef} className="max-h-80 overflow-y-auto zn-scroll py-1">
         {filteredCommands.length > 0 && (
           <div className="px-2 py-1">
-            <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Commands</p>
+            <p className="px-1 text-[11px] text-graphite dark:text-graphiteDark">Commands</p>
             {filteredCommands.map((cmd) => (
               <button key={cmd.id} {...resultProps(() => runCommand(cmd))}>
                 {cmd.label}
@@ -298,7 +298,7 @@ export function CommandPalette() {
         )}
         {filteredQuickNotes.length > 0 && (
           <div className="px-2 py-1">
-            <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">
+            <p className="px-1 text-[11px] text-graphite dark:text-graphiteDark">
               Quick Notes
             </p>
             {filteredQuickNotes.map((note) => (
@@ -310,7 +310,7 @@ export function CommandPalette() {
         )}
         {filteredNotes.length > 0 && (
           <div className="px-2 py-1">
-            <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Notes</p>
+            <p className="px-1 text-[11px] text-graphite dark:text-graphiteDark">Notes</p>
             {filteredNotes.map((note) => (
               <button key={note.id} {...resultProps(() => openNote(note.id, note.type))}>
                 {note.title}
@@ -320,7 +320,7 @@ export function CommandPalette() {
         )}
         {filteredCloud.length > 0 && (
           <div className="px-2 py-1">
-            <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Cloud</p>
+            <p className="px-1 text-[11px] text-graphite dark:text-graphiteDark">Cloud</p>
             {filteredCloud.map((hit) => (
               <button key={hit.id} {...resultProps(() => openNote(hit.id, hit.type))}>
                 <span className="block">{hit.title}</span>
@@ -331,7 +331,7 @@ export function CommandPalette() {
         )}
         {textHits.length > 0 && (
           <div className="px-2 py-1">
-            <p className="px-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">In note text</p>
+            <p className="px-1 text-[11px] text-graphite dark:text-graphiteDark">In note text</p>
             {textHits.map((hit) => (
               <button key={hit.id} {...resultProps(() => openNote(hit.id, hit.type))}>
                 <span className="block">

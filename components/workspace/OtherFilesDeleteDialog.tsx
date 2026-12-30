@@ -19,11 +19,11 @@ interface OtherFilesDeleteDialogProps {
 export function OtherFilesDeleteDialog({ name, paths, onClose, onConfirm }: OtherFilesDeleteDialogProps) {
   const more = paths.length - NAMES_SHOWN;
   return (
-    <Dialog open onClose={onClose}>
+    <Dialog open onClose={onClose} label={`Delete “${name}”?`}>
       <div className="p-4 space-y-3">
         <div className="space-y-1">
           <h2 className="text-sm font-semibold text-ink dark:text-inkDark">
-            “{name}” has {paths.length === 1 ? "a normal file" : `${paths.length} normal files`} in it
+            “{name}” has {paths.length === 1 ? "a file" : `${paths.length} files`} Z-Note can&apos;t open
           </h2>
           <p className="text-xs text-graphite dark:text-graphiteDark">
             Deleting the folder deletes {paths.length === 1 ? "it" : "them"} too. Look under “Other files” in the
@@ -32,7 +32,7 @@ export function OtherFilesDeleteDialog({ name, paths, onClose, onConfirm }: Othe
         </div>
         <ul className="text-xs text-ink dark:text-inkDark space-y-0.5">
           {paths.slice(0, NAMES_SHOWN).map((path) => (
-            <li key={path} title={path} className="truncate">
+            <li key={path} data-tip={path} className="truncate">
               {pathBasename(path)}
             </li>
           ))}
@@ -44,7 +44,7 @@ export function OtherFilesDeleteDialog({ name, paths, onClose, onConfirm }: Othe
             Cancel
           </Button>
           <Button variant="danger" size="sm" onClick={onConfirm}>
-            Confirmed, delete folder
+            Delete folder
           </Button>
         </div>
       </div>

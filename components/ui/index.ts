@@ -5,3 +5,6 @@ export { Kbd } from "./Kbd";
 export { Separator } from "./Separator";
 export { Dialog } from "./Dialog";
 export { Select } from "./Select";
+export { Fold } from "./Fold";
+export { Logo } from "./Logo";
+export { Menu, MenuItem, MenuNote, MenuRename, MenuSeparator, useMenu } from "./Menu";

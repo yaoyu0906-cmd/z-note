@@ -23,7 +23,9 @@ import { useDraftFromOtherPane } from "@/lib/useDraftFromOtherPane";
 import { isCloudNoteId, pushCloudOnlyNote } from "@/lib/cloudNote";
 import { useCloudRealtime } from "@/lib/useCloudRealtime";
 import { useSyncedPullOnOpen } from "@/lib/useSyncedPullOnOpen";
+import { AI_MAINTENANCE_MODE } from "@/lib/ai/maintenance";
 import { SelectionToolbar } from "@/components/ai/SelectionToolbar";
+import { isBrowserNote } from "@/lib/fs/browserNotes";
 import { ShareButton } from "@/components/collab/ShareButton";
 import { PresenceBar, usePeerColor } from "@/components/collab/PresenceBar";
 import { TextRemoteCursors, type TextCursorMark } from "@/components/collab/TextRemoteCursors";
@@ -50,7 +52,7 @@ export const MARKDOWN_PROSE_CLASSES =
   "prose-headings:text-ink dark:prose-headings:text-inkDark " +
   "prose-h1:text-2xl prose-h1:font-bold " +
   "prose-h2:text-xl prose-h2:font-semibold prose-h2:mt-6 " +
-  "prose-h3:text-base prose-h3:font-semibold prose-h3:mt-4 prose-h3:uppercase prose-h3:tracking-wide " +
+  "prose-h3:text-base prose-h3:font-semibold prose-h3:mt-4 " +
   "prose-p:text-ink dark:prose-p:text-inkDark " +
   "prose-a:text-blue-600 dark:prose-a:text-blue-400 prose-a:underline " +
   "prose-strong:text-ink dark:prose-strong:text-inkDark " +
@@ -428,7 +430,7 @@ export function MarkdownEditor({
         return;
       }
       if (handle) await writeFile(handle, snapshot);
-      else setNoteContent(note.id, snapshot);
+      else await setNoteContent(note.id, snapshot);
       lastSavedRef.current = snapshot;
       useDraftStore.getState().markSnapshotSaved(note.id, snapshot);
       // Cloud sync is opt-in per file/folder (Settings → Account, or the
@@ -706,9 +708,9 @@ export function MarkdownEditor({
           {cloudSaveError && (
             <span
               className="text-xs text-red-600 dark:text-red-400 truncate"
-              title={cloudSaveError}
+              data-tip={cloudSaveError}
             >
-              Cloud save failed: {cloudSaveError}
+              Couldn&apos;t save to the cloud.
             </span>
           )}
         </div>
@@ -735,9 +737,13 @@ export function MarkdownEditor({
           </button>
           {isMarkdown && <OutlineButton open={outlineOpen} onToggle={() => setOutlineOpen(!outlineOpen)} />}
           <ExportPdfButton run={exportPdf} />
-          <div className="w-px h-5 bg-line dark:bg-lineDark mx-0.5" />
-          <PresenceBar session={live} />
-          <ShareButton target={{ kind: "note", note }} />
+          {!isBrowserNote(note) && (
+            <>
+              <div className="w-px h-5 bg-line dark:bg-lineDark mx-0.5" />
+              <PresenceBar session={live} />
+              <ShareButton target={{ kind: "note", note }} />
+            </>
+          )}
         </div>
       </div>
       <CollabBanner snapshot={collab} isSharedWithMe={isSharedWithMe} />
@@ -815,19 +821,21 @@ export function MarkdownEditor({
                 Tab to accept: {suggestion}
               </div>
             )}
-            <SelectionToolbar
-              anchorRect={selectionRect}
-              provider={quickActionsProvider}
-              apiKey={quickActionsApiKey}
-              model={quickActionsModels[quickActionsProvider]}
-              thinkingLevel={quickActionsThinkingLevel}
-              selectedText={selectedText}
-              onApply={(mode, result) => applyAIResult(result, mode)}
-              onClose={() => {
-                setSelectionRect(null);
-                setSelectedText("");
-              }}
-            />
+            {!AI_MAINTENANCE_MODE && (
+              <SelectionToolbar
+                anchorRect={selectionRect}
+                provider={quickActionsProvider}
+                apiKey={quickActionsApiKey}
+                model={quickActionsModels[quickActionsProvider]}
+                thinkingLevel={quickActionsThinkingLevel}
+                selectedText={selectedText}
+                onApply={(mode, result) => applyAIResult(result, mode)}
+                onClose={() => {
+                  setSelectionRect(null);
+                  setSelectedText("");
+                }}
+              />
+            )}
           </>
         ) : (
           <div

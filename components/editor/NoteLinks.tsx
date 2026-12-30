@@ -161,7 +161,7 @@ export function useLinkSuggest(note: Note, onPick: (target: LinkTarget) => void)
         // Keep focus in the editor while clicking a suggestion.
         onMouseDown={(e) => e.preventDefault()}
       >
-        <p className="px-3 pt-0.5 pb-1 text-[11px] uppercase tracking-wide text-graphite dark:text-graphiteDark">Link to a note</p>
+        <p className="px-3 pt-0.5 pb-1 text-[11px] text-graphite dark:text-graphiteDark">Link to a note</p>
         {note.id === SCRATCH_PAD_NOTE_ID && (
           <p className="px-3 py-1 text-xs text-graphite dark:text-graphiteDark">{SCRATCH_PAD_LINK_HINT}</p>
         )}

@@ -68,8 +68,7 @@ export function AccountSettings() {
       <div>
         <h2 className="text-sm font-semibold text-ink dark:text-inkDark mb-1">Account</h2>
         <p className="text-xs text-graphite dark:text-graphiteDark">
-          Cloud sync isn't set up for this instance of Z-Note. Everything still works fully offline
-          with no account.
+          Accounts aren't available here. Everything else works without one.
         </p>
       </div>
     );
@@ -80,8 +79,7 @@ export function AccountSettings() {
       <div>
         <h2 className="text-sm font-semibold text-ink dark:text-inkDark mb-1">Account</h2>
         <p className="text-xs text-graphite dark:text-graphiteDark mb-3">
-          Login is entirely optional — Z-Note works fully offline without an account. Log in to sync
-          files across devices.
+          You don&apos;t need an account. Log in to keep files in the cloud and open them on your other devices.
         </p>
         <Button variant="primary" onClick={() => router.push("/login")}>
           <LogIn size={14} /> Log in
@@ -137,7 +135,7 @@ export function AccountSettings() {
           />
         </label>
         <p className="text-xs text-graphite dark:text-graphiteDark mt-1">
-          Syncs appearance, shortcuts, and Canvas preferences to your account — not your notes.
+          Theme, shortcuts and Canvas settings. Not your notes.
         </p>
       </div>
 
@@ -145,8 +143,7 @@ export function AccountSettings() {
         <h3 className="text-sm font-semibold text-ink dark:text-inkDark mb-1">Synced files &amp; folders</h3>
         {syncedList.length === 0 ? (
           <p className="text-xs text-graphite dark:text-graphiteDark">
-            Nothing is synced yet. Right-click a file or folder in the Explorer and choose “Sync to
-            Cloud”.
+            Nothing is synced yet. Right-click a file or folder in the sidebar and pick “Sync to cloud”.
           </p>
         ) : (
           <ul className="divide-y divide-line dark:divide-lineDark border border-line dark:border-lineDark rounded-md overflow-hidden">
@@ -171,7 +168,7 @@ export function AccountSettings() {
       <div className="pt-2 border-t border-line dark:border-lineDark">
         <h3 className="text-sm font-semibold text-ink dark:text-inkDark mb-1">Cloud files</h3>
         <p className="text-xs text-graphite dark:text-graphiteDark mb-2">
-          Everything synced from any device on this account. Download a copy to view or edit it here.
+          Everything in your account, from any device.
         </p>
         {cloudFiles === null ? (
           <p className="text-xs text-graphite dark:text-graphiteDark">Loading…</p>

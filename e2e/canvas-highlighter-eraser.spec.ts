@@ -4,7 +4,7 @@ import { createCanvasNote, canvasSurface, dragOnCanvas } from "./helpers";
 test.describe("Canvas highlighter and eraser", () => {
   test("highlighter draws a translucent multiply-blended stroke", async ({ page }) => {
     await createCanvasNote(page);
-    await page.getByRole("button", { name: /^Highlighter \(/ }).click();
+    await page.getByRole("button", { name: "Highlighter", exact: true }).click();
     await dragOnCanvas(page, { x: 100, y: 200 }, { x: 300, y: 200 });
 
     const stroke = canvasSurface(page).locator('path[style*="mix-blend-mode"]');
@@ -16,18 +16,18 @@ test.describe("Canvas highlighter and eraser", () => {
     await createCanvasNote(page);
 
     // Draw a rectangle at one location.
-    await page.getByRole("button", { name: /^Rectangle \(/ }).click();
+    await page.getByRole("button", { name: "Rectangle", exact: true }).click();
     await dragOnCanvas(page, { x: 400, y: 400 }, { x: 500, y: 460 });
 
     // Draw a freehand scribble at a distinct location.
-    await page.getByRole("button", { name: /^Draw \(/ }).click();
+    await page.getByRole("button", { name: "Draw", exact: true }).click();
     await dragOnCanvas(page, { x: 100, y: 100 }, { x: 180, y: 140 });
 
     await expect(canvasSurface(page).locator("rect")).toHaveCount(1);
     await expect(canvasSurface(page).locator("path")).toHaveCount(1);
 
     // Erasing over the freehand stroke only removes that stroke.
-    await page.getByRole("button", { name: /^Eraser \(/ }).click();
+    await page.getByRole("button", { name: "Eraser", exact: true }).click();
     await dragOnCanvas(page, { x: 100, y: 100 }, { x: 180, y: 140 });
     await expect(canvasSurface(page).locator("path")).toHaveCount(0);
     await expect(canvasSurface(page).locator("rect")).toHaveCount(1);
@@ -39,11 +39,11 @@ test.describe("Canvas highlighter and eraser", () => {
 
   test("erasing an entire stroke undoes in a single step", async ({ page }) => {
     await createCanvasNote(page);
-    await page.getByRole("button", { name: /^Draw \(/ }).click();
+    await page.getByRole("button", { name: "Draw", exact: true }).click();
     await dragOnCanvas(page, { x: 100, y: 100 }, { x: 180, y: 140 });
     await expect(canvasSurface(page).locator("path")).toHaveCount(1);
 
-    await page.getByRole("button", { name: /^Eraser \(/ }).click();
+    await page.getByRole("button", { name: "Eraser", exact: true }).click();
     await dragOnCanvas(page, { x: 100, y: 100 }, { x: 180, y: 140 });
     await expect(canvasSurface(page).locator("path")).toHaveCount(0);
 
@@ -57,11 +57,11 @@ test.describe("Canvas eraser scope", () => {
     await createCanvasNote(page);
 
     // A rectangle should still be erasable (in-scope).
-    await page.getByRole("button", { name: /^Rectangle \(/ }).click();
+    await page.getByRole("button", { name: "Rectangle", exact: true }).click();
     await dragOnCanvas(page, { x: 400, y: 400 }, { x: 500, y: 460 });
 
     // Text should NOT be erasable.
-    await page.getByRole("button", { name: /^Text \(/ }).click();
+    await page.getByRole("button", { name: "Text", exact: true }).click();
     await dragOnCanvas(page, { x: 100, y: 100 }, { x: 100, y: 100 });
     await page.keyboard.type("Hello");
     await page.mouse.click(700, 500); // click blank space to commit + deselect
@@ -70,7 +70,7 @@ test.describe("Canvas eraser scope", () => {
     await expect(canvasSurface(page).locator("rect")).toHaveCount(1);
 
     // Erase over the text — it must survive.
-    await page.getByRole("button", { name: /^Eraser \(/ }).click();
+    await page.getByRole("button", { name: "Eraser", exact: true }).click();
     await dragOnCanvas(page, { x: 90, y: 95 }, { x: 150, y: 105 });
     await expect(canvasSurface(page).getByText("Hello")).toBeVisible();
 

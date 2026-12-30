@@ -7,7 +7,7 @@ import { isRouteFor } from "@/lib/noteRoute";
 
 /** Takes deleted cloud items out of Recent and Favorites. */
 export function forgetDeleted(isDeleted: (id: string) => boolean) {
-  useWorkspaceStore.setState((s) => ({ recentNoteIds: s.recentNoteIds.filter((id) => !isDeleted(id)) }));
+  useWorkspaceStore.getState().forgetRecent(isDeleted);
   useCloudPinsStore.getState().forget(isDeleted);
 }
 
@@ -26,7 +26,11 @@ export function closeDeletedTabs(
       (isRouteFor(pathname, "/note", t.id) || isRouteFor(pathname, "/canvas", t.id))
   );
   useTabsStore.getState().closeTabsMatching(isDeleted);
-  if (!shown) return;
+  if (shown) goToActiveTab(navigate);
+}
+
+/** Shows the tab that's active now, or home when none is left. */
+export function goToActiveTab(navigate: (href: string) => void) {
   const next = useTabsStore.getState().activeTabByPane.primary;
   const nextTab = next ? useTabsStore.getState().tabs.find((t) => t.id === next) : undefined;
   navigate(nextTab ? `${nextTab.type === "canvas" ? "/canvas" : "/note"}/${encodeURIComponent(nextTab.id)}` : "/");

@@ -85,7 +85,7 @@ function toCollabError(error: { message?: string; code?: string } | null): Colla
   if (error?.code === "PGRST202" || /could not find the function/i.test(message)) {
     return new CollabError(
       "not_set_up",
-      "Collaboration isn't set up on this Supabase project yet — run supabase/collaboration.sql."
+      "Sharing isn't available right now."
     );
   }
   if (/quota_exceeded/.test(message)) {

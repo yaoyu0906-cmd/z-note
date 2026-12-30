@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
@@ -32,6 +32,9 @@ interface SelectProps {
 export function Select({ value, options, onChange, className = "", triggerClassName = "", ...aria }: SelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  /** The row the arrows are on; Enter picks it. */
+  const [at, setAt] = useState(0);
+  const listId = useId();
   const [menuStyle, setMenuStyle] = useState<{ top: number; left: number; openUpward: boolean } | null>(null);
   const [mounted, setMounted] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -60,7 +63,6 @@ export function Select({ value, options, onChange, className = "", triggerClassN
   useEffect(() => {
     if (!open) return;
     computePosition();
-    inputRef.current?.focus();
 
     // The trigger can move out from under the menu if any ancestor
     // scrolls or the window resizes — close rather than let the menu
@@ -92,6 +94,53 @@ export function Select({ value, options, onChange, className = "", triggerClassN
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // The list is only on the page once its place is known.
+  const shown = open && menuStyle !== null;
+  useEffect(() => {
+    if (shown) inputRef.current?.focus({ preventScroll: true });
+  }, [shown]);
+  useEffect(() => {
+    if (shown) document.getElementById(`${listId}-${at}`)?.scrollIntoView({ block: "nearest" });
+  }, [shown, at, listId]);
+
+  function toggle() {
+    setQuery("");
+    setAt(Math.max(0, options.findIndex((o) => o.value === value)));
+    setOpen((v) => !v);
+  }
+
+  /** Closes the list and puts the keyboard back on the button. */
+  function close() {
+    setOpen(false);
+    setQuery("");
+    triggerRef.current?.focus({ preventScroll: true });
+  }
+
+  function pick(option: SelectOption | undefined) {
+    if (!option) return;
+    onChange(option.value);
+    close();
+  }
+
+  function handleKeys(e: ReactKeyboardEvent) {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Escape") {
+      // Only the list: the window it's in stays open.
+      e.stopPropagation();
+      close();
+    } else if (e.key === "Tab") {
+      // Tab goes on from the button, not from the end of the page, which is
+      // where the list really is.
+      close();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      pick(filtered[at]);
+    } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && filtered.length > 0) {
+      e.preventDefault();
+      setAt((at + (e.key === "ArrowDown" ? 1 : -1) + filtered.length) % filtered.length);
+    }
+  }
+
   const current = options.find((o) => o.value === value);
   const filtered = query
     ? options.filter((o) => o.label.toLowerCase().includes(query.toLowerCase()))
@@ -108,40 +157,41 @@ export function Select({ value, options, onChange, className = "", triggerClassN
           left: menuStyle.left,
           width: MENU_WIDTH,
         }}
+        onKeyDown={handleKeys}
         className="z-50 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1"
       >
         <input
           ref={inputRef}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setOpen(false);
-              setQuery("");
-            }
-            if (e.key === "Enter" && filtered[0]) {
-              onChange(filtered[0].value);
-              setOpen(false);
-              setQuery("");
-            }
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setAt(0);
           }}
+          role="combobox"
+          aria-label="Search"
+          aria-expanded
+          aria-controls={listId}
+          aria-activedescendant={filtered[at] ? `${listId}-${at}` : undefined}
           placeholder="Search…"
           className="w-full mb-1 px-2 py-1 text-xs bg-transparent border-b border-line dark:border-lineDark outline-none text-ink dark:text-inkDark placeholder:text-graphite dark:placeholder:text-graphiteDark"
         />
         {/* Tall enough to show most/all of a typical option list (e.g. the
             21 code-block languages) without needing to scroll to see
             what's available; still scrolls internally if it doesn't fit. */}
-        <div className="max-h-72 overflow-y-auto zn-scroll">
-          {filtered.map((opt) => (
+        <div id={listId} role="listbox" className="max-h-72 overflow-y-auto zn-scroll">
+          {filtered.map((opt, i) => (
             <button
               key={opt.value}
+              id={`${listId}-${i}`}
               type="button"
-              onClick={() => {
-                onChange(opt.value);
-                setOpen(false);
-                setQuery("");
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1 text-xs text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
+              role="option"
+              aria-selected={opt.value === value}
+              tabIndex={-1}
+              onClick={() => pick(opt)}
+              onMouseMove={() => i !== at && setAt(i)}
+              className={`w-full flex items-center gap-2 px-2.5 py-1 text-xs text-left text-ink dark:text-inkDark ${
+                i === at ? "bg-accentSoft dark:bg-accentSoftDark" : ""
+              }`}
             >
               <Check
                 size={12}
@@ -162,13 +212,20 @@ export function Select({ value, options, onChange, className = "", triggerClassN
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (open || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+          e.preventDefault();
+          toggle();
+        }}
         aria-label={aria["aria-label"]}
+        aria-haspopup="listbox"
         aria-expanded={open}
         className={
-          `inline-flex items-center gap-1 text-[11px] font-mono uppercase tracking-wide bg-transparent ` +
+          `inline-flex items-center gap-1 text-xs bg-transparent ` +
           `text-graphite dark:text-graphiteDark outline-none border border-transparent ` +
           `hover:border-line dark:hover:border-lineDark rounded px-1.5 py-0.5 ` +
+          `focus-visible:ring-2 focus-visible:ring-accent dark:focus-visible:ring-accentDark ` +
           `${open ? "border-accent dark:border-accentDark text-ink dark:text-inkDark" : ""} ${triggerClassName}`
         }
       >

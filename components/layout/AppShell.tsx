@@ -8,6 +8,7 @@ import { CommandPalette } from "@/components/layout/CommandPalette";
 import { QuickNotePopup } from "@/components/layout/QuickNotePopup";
 import { NewFileDialog } from "@/components/workspace/NewFileDialog";
 import { SplitPane } from "@/components/layout/SplitPane";
+import { AI_MAINTENANCE_MODE } from "@/lib/ai/maintenance";
 import { AIPanel } from "@/components/ai/AIPanel";
 import { ShareDialog } from "@/components/collab/ShareDialog";
 import { CloudLinkDialog } from "@/components/workspace/CloudLinkDialog";
@@ -71,7 +72,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <SplitPane />
               </div>
             )}
-            {aiPanelOpen && !isCanvasActive && (
+            {!AI_MAINTENANCE_MODE && aiPanelOpen && !isCanvasActive && (
               <AIPanel
                 key={aiPanelRequestId}
                 initialPrompt={pendingAIPrompt ?? undefined}

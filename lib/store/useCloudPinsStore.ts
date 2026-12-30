@@ -6,7 +6,7 @@ import type { Note, NoteType } from "@/lib/types/note";
  * your cloud files and notes shared with you. They're listed in the same
  * Favorites / Recent sections as local files. Local favorites live in the
  * folder's own settings; these are remembered in this browser, per
- * account. Recent itself is the shared recentNoteIds list; this only
+ * account. Recent itself is lib/recent.ts; this only
  * remembers each item's name and type so it can be listed without
  * loading it.
  */

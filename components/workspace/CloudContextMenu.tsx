@@ -1,16 +1,16 @@
 "use client";
 
-import { useFitOnScreen } from "@/lib/useFitOnScreen";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { closeDeletedTabs, forgetDeleted } from "@/lib/closeDeletedTabs";
-import { Pencil, Download, Trash2, Check, X as XIcon, UserPlus, FolderInput, Star } from "lucide-react";
+import { Pencil, Download, Trash2, UserPlus, FolderInput, Star } from "lucide-react";
 import { useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import type { NoteType } from "@/lib/types/note";
 import { moveCloudItem } from "@/lib/sync";
 import { followCloudMove } from "@/lib/cloudMoveTabs";
 import { notifyCloudListChanged } from "@/lib/cloudListEvents";
+import { Menu, MenuItem, MenuNote, MenuRename } from "@/components/ui";
 import { CloudMoveDestinationList } from "@/components/workspace/CloudMoveDestinationList";
 
 import { useUIStore } from "@/lib/store/useUIStore";
@@ -42,10 +42,9 @@ interface CloudContextMenuProps {
  *  and Delete removes only the cloud copy — the local file stays and just
  *  stops syncing. Nothing here ever deletes a local file. */
 export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, position, onClose, onChanged }: CloudContextMenuProps) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const fitStyle = useFitOnScreen(menuRef, position);
   const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState(name);
+  /** Without its ending, like files on this computer. */
+  const baseName = name.replace(/\.[^./]+$/, "") || name;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,33 +72,9 @@ export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, posi
   const router = useRouter();
   const pathname = usePathname();
 
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose();
-    }
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("mousedown", handleClick);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handleClick);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [onClose]);
-
-  async function commitRename() {
-    const trimmed = renameValue.trim();
-    if (trimmed === name) {
-      setRenaming(false);
-      return;
-    }
+  async function commitRename(trimmed: string) {
     const problem = fileNameProblem(trimmed);
-    if (problem) {
-      // Keep the box open so the name can be fixed.
-      setError(problem);
-      return;
-    }
+    if (problem) return problem;
     setRenaming(false);
     const userId = useAuthStore.getState().user?.id;
     if (!userId) return;
@@ -220,95 +195,68 @@ export function CloudContextMenu({ workspaceName, path, name, hasLocalCopy, posi
   // the next save, so it isn't offered — say what to do instead.
   const deleteBlocked = !!link?.coveredByParent && !!link.note;
 
-  const item = "w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark disabled:opacity-40";
-
   return (
-    <div
-      ref={menuRef}
-      style={fitStyle}
-      className="fixed z-50 w-52 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5"
-    >
+    <Menu position={position} onClose={onClose}>
       {renaming ? (
-        <div className="flex items-center gap-1 px-2 py-1">
-          <input
-            autoFocus
-            value={renameValue}
-            onChange={(e) => {
-              setRenameValue(e.target.value);
-              setError(null);
-            }}
-            onKeyDown={(e) => e.key === "Enter" && commitRename()}
-            className="flex-1 min-w-0 text-sm bg-transparent border-b border-line dark:border-lineDark outline-none text-ink dark:text-inkDark"
-          />
-          <button onClick={commitRename} className="text-accent dark:text-accentDark shrink-0">
-            <Check size={14} />
-          </button>
-          <button onClick={() => setRenaming(false)} className="text-graphite dark:text-graphiteDark shrink-0">
-            <XIcon size={14} />
-          </button>
-        </div>
+        <MenuRename name={baseName} label="New file name" onSubmit={commitRename} onCancel={() => setRenaming(false)} />
       ) : (
-        <button onClick={() => setRenaming(true)} disabled={busy} className={item}>
-          <Pencil size={14} className="shrink-0" /> Rename
-        </button>
+        <MenuItem
+          icon={Pencil}
+          disabled={busy}
+          onClick={() => {
+            setError(null);
+            setRenaming(true);
+          }}
+        >
+          Rename
+        </MenuItem>
       )}
 
-      <button onClick={toggleFavorite} className={item}>
-        <Star size={14} className={`shrink-0 ${isFavorite ? "fill-current text-accent dark:text-accentDark" : ""}`} />
+      <MenuItem icon={Star} iconClassName={isFavorite ? "fill-current text-accent dark:text-accentDark" : ""} onClick={toggleFavorite}>
         {isFavorite ? "Remove from Favorites" : "Add to Favorites"}
-      </button>
+      </MenuItem>
 
-      <button onClick={() => setShowMoveList((v) => !v)} disabled={busy} className={item}>
-        <FolderInput size={14} className="shrink-0" /> Move to…
-      </button>
+      <MenuItem icon={FolderInput} aria-expanded={showMoveList} onClick={() => setShowMoveList((v) => !v)} disabled={busy}>
+        Move to…
+      </MenuItem>
       {showMoveList && (
         <CloudMoveDestinationList workspaceName={workspaceName} path={path} isFolder={false} onSelect={handleMove} />
       )}
 
       {!hasLocalCopy && isFileSystemAccessSupported() && (
-        <button onClick={handleDownload} disabled={busy} className={item}>
-          <Download size={14} className="shrink-0" /> Download locally
-        </button>
+        <MenuItem icon={Download} onClick={() => void handleDownload()} disabled={busy}>
+          Download
+        </MenuItem>
       )}
 
-      <button
+      <MenuItem
+        icon={UserPlus}
         onClick={() => {
           useUIStore.getState().openShare({ kind: "cloud", workspaceName, path, isFolder: false });
           onClose();
         }}
-        className={item}
       >
-        <UserPlus size={14} className="shrink-0" /> Share…
-      </button>
+        Share…
+      </MenuItem>
 
       {error && <p className="px-3 py-1.5 text-xs text-red-600 dark:text-red-400">{error}</p>}
 
       {deleteBlocked ? (
-        <p className="px-3 py-1.5 text-xs text-graphite dark:text-graphiteDark">
+        <MenuNote>
           This file is inside a folder that syncs from your computer, so it can&apos;t be deleted from the cloud
-          alone. Delete it in your Explorer, or stop syncing that folder.
-        </p>
+          alone. Delete it in the Local tab, or stop syncing that folder.
+        </MenuNote>
       ) : (
-      <button
-        onClick={handleDelete}
-        onBlur={() => setConfirmingDelete(false)}
-        disabled={busy}
-        className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left disabled:opacity-40 ${
-          confirmingDelete
-            ? "text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40"
-            : "text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-        }`}
-      >
-        <Trash2 size={14} className="shrink-0" />
-        {confirmingDelete ? "Click again to delete" : "Delete from cloud"}
-      </button>
+        <MenuItem icon={Trash2} danger={confirmingDelete} onClick={() => void handleDelete()} onBlur={() => setConfirmingDelete(false)} disabled={busy}>
+          {confirmingDelete ? "Click again to delete" : "Delete from cloud"}
+        </MenuItem>
       )}
       {confirmingDelete && (
-        <p className="px-3 pb-1.5 text-xs text-graphite dark:text-graphiteDark">
+        <MenuNote>
           {linkedNote && "Only the cloud copy is deleted. The file on your computer stays and stops syncing. "}
           You can restore it from the Trash for 30 days.
-        </p>
+        </MenuNote>
       )}
-    </div>
+    </Menu>
   );
 }

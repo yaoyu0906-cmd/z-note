@@ -89,12 +89,14 @@ interface SettingsState {
 
   shortcuts: ShortcutBinding[];
   setShortcut: (id: ShortcutBinding["id"], keys: string) => void;
+  resetShortcuts: () => void;
 
   canvasSettings: CanvasSettings;
   setCanvasSetting: <K extends keyof CanvasSettings>(key: K, value: CanvasSettings[K]) => void;
 
   canvasShortcuts: CanvasShortcutBinding[];
   setCanvasShortcut: (id: CanvasShortcutAction, keys: string) => void;
+  resetCanvasShortcuts: () => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -157,6 +159,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     set((state) => ({
       shortcuts: state.shortcuts.map((s) => (s.id === id ? { ...s, keys } : s)),
     })),
+  resetShortcuts: () => set({ shortcuts: DEFAULT_SHORTCUTS }),
 
   canvasSettings: DEFAULT_CANVAS_SETTINGS,
   setCanvasSetting: (key, value) =>
@@ -167,4 +170,5 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     set((state) => ({
       canvasShortcuts: state.canvasShortcuts.map((s) => (s.id === id ? { ...s, keys } : s)),
     })),
+  resetCanvasShortcuts: () => set({ canvasShortcuts: DEFAULT_CANVAS_SHORTCUTS }),
 }));

@@ -1,8 +1,7 @@
 "use client";
 
-import { useFitOnScreen } from "@/lib/useFitOnScreen";
-import { useEffect, useRef, useState } from "react";
-import { FilePlus, FolderPlus, FolderInput, Pencil, Trash2, Check, X as XIcon, UserPlus } from "lucide-react";
+import { useState } from "react";
+import { Plus, FolderPlus, FolderInput, Pencil, Trash2, UserPlus } from "lucide-react";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { usePathname, useRouter } from "next/navigation";
@@ -10,6 +9,7 @@ import { closeDeletedTabs, forgetDeleted } from "@/lib/closeDeletedTabs";
 import { moveCloudItem } from "@/lib/sync";
 import { followCloudMove } from "@/lib/cloudMoveTabs";
 import { notifyCloudListChanged } from "@/lib/cloudListEvents";
+import { Menu, MenuItem, MenuNote, MenuRename, MenuSeparator } from "@/components/ui";
 import { CloudMoveDestinationList } from "@/components/workspace/CloudMoveDestinationList";
 
 import { buildCloudNoteId } from "@/lib/cloudNote";
@@ -58,10 +58,7 @@ export function CloudFolderContextMenu({
   onNewFile,
   onNewFolder,
 }: CloudFolderContextMenuProps) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const fitStyle = useFitOnScreen(menuRef, position);
   const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState(name);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,34 +72,10 @@ export function CloudFolderContextMenu({
   // the next save, so it isn't offered.
   const deleteBlocked = !!linkedFolder?.coveredByParent;
 
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose();
-    }
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("mousedown", handleClick);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handleClick);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [onClose]);
-
-  async function commitRename() {
-    const trimmed = renameValue.trim();
-    if (trimmed === name) {
-      setRenaming(false);
-      return;
-    }
+  async function commitRename(trimmed: string) {
     // A group's display name can be anything; a folder's name can't hold "/".
     const problem = !trimmed ? "Enter a name." : isRoot ? null : fileNameProblem(trimmed);
-    if (problem) {
-      // Keep the box open so the name can be fixed.
-      setError(problem);
-      return;
-    }
+    if (problem) return problem;
     setRenaming(false);
     const userId = useAuthStore.getState().user?.id;
     if (!userId) return;
@@ -217,114 +190,90 @@ export function CloudFolderContextMenu({
     }
   }
 
-  const item = "w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark disabled:opacity-40";
-
-  function renameControl() {
-    return renaming ? (
-      <div className="flex items-center gap-1 px-2 py-1">
-        <input
-          autoFocus
-          value={renameValue}
-          onChange={(e) => {
-            setRenameValue(e.target.value);
-            setError(null);
-          }}
-          onKeyDown={(e) => e.key === "Enter" && commitRename()}
-          className="flex-1 min-w-0 text-sm bg-transparent border-b border-line dark:border-lineDark outline-none text-ink dark:text-inkDark"
-        />
-        <button onClick={commitRename} className="text-accent dark:text-accentDark shrink-0">
-          <Check size={14} />
-        </button>
-        <button onClick={() => setRenaming(false)} className="text-graphite dark:text-graphiteDark shrink-0">
-          <XIcon size={14} />
-        </button>
-      </div>
-    ) : (
-      <button onClick={() => setRenaming(true)} disabled={busy} className={item}>
-        <Pencil size={14} className="shrink-0" /> Rename
-      </button>
-    );
-  }
-
-  function errorNote() {
-    return error ? <p className="px-3 py-1 text-xs text-red-600 dark:text-red-400">{error}</p> : null;
-  }
+  const renameItem = renaming ? (
+    <MenuRename name={name} label="New folder name" onSubmit={commitRename} onCancel={() => setRenaming(false)} />
+  ) : (
+    <MenuItem
+      icon={Pencil}
+      disabled={busy}
+      onClick={() => {
+        setError(null);
+        setRenaming(true);
+      }}
+    >
+      Rename
+    </MenuItem>
+  );
+  const errorNote = error && <p className="px-3 py-1 text-xs text-red-600 dark:text-red-400">{error}</p>;
 
   return (
-    <div
-      ref={menuRef}
-      style={fitStyle}
-      className="fixed z-50 w-52 rounded-md border border-line dark:border-lineDark bg-white dark:bg-surfaceDark shadow-lg py-1.5"
-    >
-      <button onClick={() => { onNewFile(path); onClose(); }} className={item}>
-        <FilePlus size={14} className="shrink-0" /> New File
-      </button>
-      <button onClick={() => { onNewFolder(path); onClose(); }} className={item}>
-        <FolderPlus size={14} className="shrink-0" /> New Folder
-      </button>
+    <Menu position={position} onClose={onClose}>
+      <MenuItem
+        icon={Plus}
+        onClick={() => {
+          onNewFile(path);
+          onClose();
+        }}
+      >
+        New file
+      </MenuItem>
+      <MenuItem
+        icon={FolderPlus}
+        onClick={() => {
+          onNewFolder(path);
+          onClose();
+        }}
+      >
+        New folder
+      </MenuItem>
+      <MenuSeparator />
 
-      {isRoot && <div className="my-1 border-t border-line dark:border-lineDark" />}
-      {isRoot && linkedFolderName && (
-        <p className="px-3 py-1.5 text-xs text-graphite dark:text-graphiteDark">
+      {isRoot && linkedFolderName ? (
+        <MenuNote>
           Named after your local folder “{linkedFolderName}”. Rename that folder on your computer to rename this.
-        </p>
+        </MenuNote>
+      ) : (
+        renameItem
       )}
-      {isRoot && !linkedFolderName && renameControl()}
-      {isRoot && errorNote()}
+      {errorNote}
 
       {!isRoot && (
         <>
-          <div className="my-1 border-t border-line dark:border-lineDark" />
-          {renameControl()}
-          {errorNote()}
+          <MenuItem icon={FolderInput} aria-expanded={showMoveList} onClick={() => setShowMoveList((v) => !v)} disabled={busy}>
+            Move to…
+          </MenuItem>
+          {showMoveList && (
+            <CloudMoveDestinationList workspaceName={workspaceName} path={path} isFolder={true} onSelect={handleMove} />
+          )}
 
-          <button onClick={() => setShowMoveList((v) => !v)} disabled={busy} className={item}>
-        <FolderInput size={14} className="shrink-0" /> Move to…
-      </button>
-      {showMoveList && (
-        <CloudMoveDestinationList workspaceName={workspaceName} path={path} isFolder={true} onSelect={handleMove} />
-      )}
-
-          <button
+          <MenuItem
+            icon={UserPlus}
             onClick={() => {
               useUIStore.getState().openShare({ kind: "cloud", workspaceName, path, isFolder: true });
               onClose();
             }}
-            className={item}
           >
-            <UserPlus size={14} className="shrink-0" /> Share…
-          </button>
+            Share…
+          </MenuItem>
 
           {deleteBlocked ? (
-            <p className="px-3 py-1.5 text-xs text-graphite dark:text-graphiteDark">
+            <MenuNote>
               This folder syncs as part of a synced parent folder on your computer, so it can&apos;t be
               deleted from the cloud alone. Turn off sync for the parent folder first.
-            </p>
+            </MenuNote>
           ) : (
-          <>
+            <MenuItem icon={Trash2} danger={confirmingDelete} onClick={() => void handleDelete()} onBlur={() => setConfirmingDelete(false)} disabled={busy}>
+              {confirmingDelete ? "Click again to delete folder" : "Delete folder from cloud"}
+            </MenuItem>
+          )}
           {confirmingDelete && (
-            <p className="px-3 py-1 text-xs text-graphite dark:text-graphiteDark">
+            <MenuNote>
               {linkedFolder && "Only the cloud copy is deleted. The folder on your computer stays and stops syncing. "}
               You can restore it from the Trash for 30 days.
-            </p>
-          )}
-          <button
-            onClick={handleDelete}
-            onBlur={() => setConfirmingDelete(false)}
-            disabled={busy}
-            className={`w-full flex items-center gap-2 px-3 py-1.5 text-sm text-left disabled:opacity-40 ${
-              confirmingDelete
-                ? "text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40"
-                : "text-ink dark:text-inkDark hover:bg-accentSoft dark:hover:bg-accentSoftDark"
-            }`}
-          >
-            <Trash2 size={14} className="shrink-0" />
-            {confirmingDelete ? "Click again to delete folder" : "Delete folder from cloud"}
-          </button>
-          </>
+            </MenuNote>
           )}
         </>
       )}
-    </div>
+    </Menu>
   );
 }

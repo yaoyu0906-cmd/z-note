@@ -4,7 +4,7 @@ import { createCanvasNote, canvasSurface, dragOnCanvas } from "./helpers";
 test.describe("Canvas table tool", () => {
   test("draws a default 3x3 table", async ({ page }) => {
     await createCanvasNote(page);
-    await page.getByRole("button", { name: /^Table \(/ }).click();
+    await page.getByRole("button", { name: "Table", exact: true }).click();
     await dragOnCanvas(page, { x: 120, y: 120 }, { x: 360, y: 240 });
 
     // 3 rows x 3 cols = 2 internal column dividers + 2 internal row
@@ -15,9 +15,9 @@ test.describe("Canvas table tool", () => {
 
   test("editing a cell persists its text", async ({ page }) => {
     await createCanvasNote(page);
-    await page.getByRole("button", { name: /^Table \(/ }).click();
+    await page.getByRole("button", { name: "Table", exact: true }).click();
     await dragOnCanvas(page, { x: 120, y: 120 }, { x: 360, y: 240 });
-    await page.getByRole("button", { name: /^Move \(/ }).click();
+    await page.getByRole("button", { name: "Move", exact: true }).click();
 
     await canvasSurface(page).dblclick({ position: { x: 150, y: 140 } });
     const cellInput = canvasSurface(page).locator("input");
@@ -30,12 +30,12 @@ test.describe("Canvas table tool", () => {
 
   test("resizing rows/cols from the properties panel updates the grid", async ({ page }) => {
     await createCanvasNote(page);
-    await page.getByRole("button", { name: /^Table \(/ }).click();
+    await page.getByRole("button", { name: "Table", exact: true }).click();
     await dragOnCanvas(page, { x: 120, y: 120 }, { x: 360, y: 240 });
-    await page.getByRole("button", { name: /^Move \(/ }).click();
+    await page.getByRole("button", { name: "Move", exact: true }).click();
     await canvasSurface(page).click({ position: { x: 150, y: 140 } });
 
-    const addRow = page.locator("text=Rows").locator("..").getByRole("button").nth(1);
+    const addRow = page.getByText("Rows", { exact: true }).locator("..").getByRole("button").nth(1);
     await addRow.click();
     await addRow.click();
 

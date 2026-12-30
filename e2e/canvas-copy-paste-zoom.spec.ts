@@ -4,9 +4,9 @@ import { createCanvasNote, canvasSurface, dragOnCanvas } from "./helpers";
 test.describe("Canvas copy/paste", () => {
   test("Ctrl+C / Ctrl+V duplicates the selection with new ids at the viewport center", async ({ page }) => {
     await createCanvasNote(page);
-    await page.getByRole("button", { name: /^Rectangle \(/ }).click();
+    await page.getByRole("button", { name: "Rectangle", exact: true }).click();
     await dragOnCanvas(page, { x: 120, y: 120 }, { x: 220, y: 200 });
-    await page.getByRole("button", { name: /^Move \(/ }).click();
+    await page.getByRole("button", { name: "Move", exact: true }).click();
     await canvasSurface(page).click({ position: { x: 170, y: 160 } });
 
     await expect(canvasSurface(page).locator("rect")).toHaveCount(1);
@@ -21,9 +21,9 @@ test.describe("Canvas copy/paste", () => {
 
   test("pasting preserves style properties", async ({ page }) => {
     await createCanvasNote(page);
-    await page.getByRole("button", { name: /^Rectangle \(/ }).click();
+    await page.getByRole("button", { name: "Rectangle", exact: true }).click();
     await dragOnCanvas(page, { x: 120, y: 120 }, { x: 220, y: 200 });
-    await page.getByRole("button", { name: /^Move \(/ }).click();
+    await page.getByRole("button", { name: "Move", exact: true }).click();
     await canvasSurface(page).click({ position: { x: 170, y: 160 } });
 
     const opacitySlider = page.locator('input[type="range"]').last();
