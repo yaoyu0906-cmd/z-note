@@ -5,7 +5,6 @@ import { usePathname, useRouter } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
-import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useCloudPinsStore } from "@/lib/store/useCloudPinsStore";
 import { buildCloudNoteId, parseCloudNoteId } from "@/lib/cloudNote";
 import { CloudNameTakenError, moveCloudItem } from "@/lib/sync";
@@ -16,26 +15,11 @@ import { isRouteFor } from "@/lib/noteRoute";
 
 /** Moves the open-note bookkeeping (unsaved text, tab) to a note's new id. */
 export function carryOver(oldId: string, newId: string, title: string) {
-  useDraftStore.setState((d) => {
-    const drafts = { ...d.drafts };
-    const savedContent = { ...d.savedContent };
-    if (oldId in drafts) {
-      drafts[newId] = drafts[oldId];
-      delete drafts[oldId];
-    }
-    if (oldId in savedContent) {
-      savedContent[newId] = savedContent[oldId];
-      delete savedContent[oldId];
-    }
-    return { drafts, savedContent };
-  });
+  useDraftStore.getState().moveNoteId(oldId, newId, title);
   // Recent and Favorites follow it too.
   useWorkspaceStore.getState().renameInRecent(oldId, newId, title);
   const pinned = useCloudPinsStore.getState().known[oldId];
   if (pinned) useCloudPinsStore.getState().rename(oldId, { ...pinned, id: newId, title });
-  const wasDirty = useTabsStore.getState().tabs.find((t) => t.id === oldId)?.isDirty ?? false;
-  useTabsStore.getState().renameTabId(oldId, newId, title);
-  useTabsStore.getState().setDirty(newId, wasDirty);
 }
 
 /** renameNote for the editors' filename header: when renaming the file

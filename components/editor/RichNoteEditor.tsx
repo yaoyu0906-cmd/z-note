@@ -38,6 +38,7 @@ import { readFile, writeFile } from "@/lib/fs/fileSystemAccess";
 import { AI_MAINTENANCE_MODE } from "@/lib/ai/maintenance";
 import { SelectionToolbar } from "@/components/ai/SelectionToolbar";
 import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
+import { noteParseOptions } from "@/lib/editor/noteHtml";
 import { RemoteCursors, remoteCursorsKey, type RemoteCursorMark } from "@/lib/editor/extensions/remoteCursors";
 import { isBrowserNote } from "@/lib/fs/browserNotes";
 import { ShareButton } from "@/components/collab/ShareButton";
@@ -179,6 +180,10 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   const [outlineOpen, setOutlineOpen] = useOutlineOpen();
   const [headings, setHeadings] = useState<OutlineHeading[]>([]);
 
+  const [firstContent] = useState(() => {
+    const html = useDraftStore.getState().getDraft(note.id) ?? (initialContent || STARTER_CONTENT);
+    return { html, options: noteParseOptions(html) };
+  });
   const editor = useEditor({
     // RemoteCursors only on the editable pane — the split preview shows
     // the document, not who is where in it.
@@ -187,7 +192,8 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     // in this session, rather than always starting from the last-saved
     // content — this is what keeps unsaved edits alive across tab
     // switches. Only read once: Tiptap only honors `content` at creation.
-    content: useDraftStore.getState().getDraft(note.id) ?? (initialContent || STARTER_CONTENT),
+    content: firstContent.html,
+    parseOptions: firstContent.options,
     editorProps: {
       attributes: { class: PROSE_CLASSES },
       // The "[[" note list owns arrow keys / Enter / Escape while it's open.
@@ -230,7 +236,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     if (draft === ownDraftRef.current || draft === ed.getHTML()) return;
     let next;
     try {
-      next = createDocument(draft, ed.schema);
+      next = createDocument(draft, ed.schema, noteParseOptions(draft));
     } catch {
       return;
     }
@@ -259,7 +265,8 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   // (hooks can't be conditional) but only mounted in the DOM when needed.
   const viewEditor = useEditor({
     extensions: [...sharedExtensions(), NoteLinks.configure({ onOpen: () => (name) => void openLinkRef.current(name), isMissing: () => (name) => missingLinksRef.current.has(linkKey(name)) })],
-    content: useDraftStore.getState().getDraft(note.id) ?? (initialContent || STARTER_CONTENT),
+    content: firstContent.html,
+    parseOptions: firstContent.options,
     editable: false,
     editorProps: { attributes: { class: PROSE_CLASSES } },
     immediatelyRender: false,
@@ -312,8 +319,9 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
           return;
         }
         if (html) {
-          editor.commands.setContent(html);
-          viewEditor?.commands.setContent(html);
+          const options = noteParseOptions(html);
+          editor.commands.setContent(html, false, options);
+          viewEditor?.commands.setContent(html, false, options);
         }
         // The baseline is the editor's own rendering of what was loaded,
         // not the raw file text: Tiptap normalizes HTML (attribute order,
@@ -342,8 +350,9 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
   // while there are unsaved local edits, so this can't replace text the
   // person is typing.
   const applyRemote = (remoteHtml: string) => {
-    editor?.commands.setContent(remoteHtml);
-    viewEditor?.commands.setContent(remoteHtml);
+    const options = noteParseOptions(remoteHtml);
+    editor?.commands.setContent(remoteHtml, false, options);
+    viewEditor?.commands.setContent(remoteHtml, false, options);
     const baseline = editor?.getHTML() ?? remoteHtml;
     lastSavedRef.current = baseline;
     useDraftStore.getState().markSaved(note.id, baseline);
@@ -364,7 +373,7 @@ export function RichNoteEditor({ note, handle, initialContent, provider, apiKey,
     if (!ed) return;
     const dom = document.createElement("div");
     dom.innerHTML = html;
-    const nextDoc = PMDOMParser.fromSchema(ed.schema).parse(dom);
+    const nextDoc = PMDOMParser.fromSchema(ed.schema).parse(dom, noteParseOptions(html));
     const { state } = ed;
     const start = state.doc.content.findDiffStart(nextDoc.content);
     if (start == null) return;

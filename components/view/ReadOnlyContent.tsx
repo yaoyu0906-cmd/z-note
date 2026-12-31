@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useMarkdownHtml } from "@/lib/safeHtml";
 import { useEditor, EditorContent } from "@tiptap/react";
 import { sharedExtensions, PROSE_CLASSES } from "@/components/editor/RichNoteEditor";
 import { MARKDOWN_PROSE_CLASSES } from "@/components/editor/MarkdownEditor";
+import { noteParseOptions } from "@/lib/editor/noteHtml";
 import { taskListHtml } from "@/lib/editor/taskList";
 import { CanvasSurface } from "@/components/editor/canvas/CanvasSurface";
 import { useCanvasEditorState, parseCanvasDocument } from "@/lib/canvas/useCanvasEditorState";
@@ -44,9 +45,11 @@ function MarkdownView({ content }: { content: string }) {
 }
 
 function RichView({ content }: { content: string }) {
+  const [parseOptions] = useState(() => noteParseOptions(content));
   const editor = useEditor({
     extensions: sharedExtensions(),
     content,
+    parseOptions,
     editable: false,
     editorProps: { attributes: { class: PROSE_CLASSES } },
     immediatelyRender: false,

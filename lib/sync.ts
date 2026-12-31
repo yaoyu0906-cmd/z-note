@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { useCollabStore } from "@/lib/store/useCollabStore";
 import { freePath } from "@/lib/fileName";
 import type { NoteFileType } from "@/lib/fs/fileSystemAccess";
 
@@ -418,6 +419,7 @@ export async function moveCloudItem(
     if (!existing) await pushFolderEntry(userId, toWorkspace, folder);
   }
   await renameCloudEntryInPlace(userId, fromWorkspace, oldPath, toWorkspace, newPath, isFolder);
+  useCollabStore.getState().itemMoved(fromWorkspace, oldPath, toWorkspace, newPath, isFolder)();
   if (fromWorkspace === toWorkspace) rewriteCloudLinksLater(toWorkspace, oldPath, newPath, isFolder);
 }
 
@@ -435,6 +437,7 @@ export async function moveCloudEntry(
   if (oldPath === newPath) return;
   if (await cloudPathTaken(userId, workspaceName, newPath)) throw new CloudNameTakenError(newPath);
   await renameCloudEntryInPlace(userId, workspaceName, oldPath, workspaceName, newPath, isFolder);
+  useCollabStore.getState().itemMoved(workspaceName, oldPath, workspaceName, newPath, isFolder)();
   rewriteCloudLinksLater(workspaceName, oldPath, newPath, isFolder);
 }
 

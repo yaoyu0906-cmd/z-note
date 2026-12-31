@@ -21,6 +21,10 @@ import { useActiveEditorStore } from "@/lib/store/useActiveEditorStore";
  *    the stored copy changed underneath it, the two versions are merged
  *    (three-way) rather than one silently replacing the other; only a true
  *    same-spot conflict falls back to last-write-wins.
+ *  - Joining (also after a rename, a tab switch or a lost connection): the
+ *    others may already have words from here that aren't stored yet. So
+ *    nothing is sent until the leader's current copy has arrived; then only
+ *    what's missing from it is. Otherwise those words appear twice.
  *  - Nothing here ever discards what the person has typed: remote changes
  *    are merged INTO the current editor content, never substituted for it.
  */
@@ -59,6 +63,11 @@ export const RETRY = Symbol("retry");
 export interface SyncStrategy {
   /** Sets the shared starting point to the stored copy's content. */
   init(serverContent: string): void;
+  /** What everyone in the session has, as far as this editor knows: all
+   *  changes sent and received so far. */
+  shared(): string;
+  /** Whether every change from `origin` to `copy` is in `later` too. */
+  contains(origin: string, copy: string, later: string): boolean;
   /** Content the editor holds right now, serialized for saving. */
   serialize(): string;
   /** What "the same content" means for comparisons (canvas ignores the
@@ -156,11 +165,16 @@ const CURSOR_MS = 45;
 const ACK_TIMEOUT_MS = 8000;
 const ACCESS_POLL_MS = 20000;
 const RECENT_LIMIT = 64;
+const RECENT_CHARS = 4_000_000;
+const HELLO_RETRY_MS = 1500;
+const HELLO_TRIES = 3;
+const CATCH_UP_MS = 3000;
 
 type Message =
   | { t: "op"; change: unknown }
   | { t: "cursor"; data: unknown }
-  | { t: "hello" }
+  /** Asks for the full copy: `to` that person, or else the leader. */
+  | { t: "hello"; to?: string }
   | { t: "state"; to: string; content: string }
   | { t: "saved"; version: number; hash: string }
   | { t: "save-req" };
@@ -173,7 +187,7 @@ type Envelope = Message & { from: string; uid: string };
 // ---------------------------------------------------------------------
 const BASE_KEY = (fileId: string) => `znote-collab-base:${fileId}`;
 
-function loadStoredBase(fileId: string): { version: number; content: string } | null {
+export function loadStoredBase(fileId: string): { version: number; content: string } | null {
   try {
     const raw = localStorage.getItem(BASE_KEY(fileId));
     return raw ? (JSON.parse(raw) as { version: number; content: string }) : null;
@@ -182,7 +196,7 @@ function loadStoredBase(fileId: string): { version: number; content: string } | 
   }
 }
 
-function saveStoredBase(fileId: string, version: number, content: string): void {
+export function saveStoredBase(fileId: string, version: number, content: string): void {
   try {
     localStorage.setItem(BASE_KEY(fileId), JSON.stringify({ version, content }));
   } catch {
@@ -190,6 +204,19 @@ function saveStoredBase(fileId: string, version: number, content: string): void 
     // in-editor baseline next time.
   }
 }
+
+/** A state the text went through here. */
+interface Version {
+  hash: string;
+  content: string;
+}
+
+/** What each file's last session here had in common with the others. The
+ *  next one starts from it. */
+const lastShared = new Map<string, { common: string; shared: string; recent: Version[]; peers: string[] }>();
+
+/** One stay of one person in the session (a new one after reconnecting). */
+const stay = (p: PeerInfo) => `${p.clientId} ${p.joinedAt}`;
 
 export class CollabSession {
   readonly clientId: string = crypto.randomUUID();
@@ -207,7 +234,10 @@ export class CollabSession {
   private cursors = new Map<string, RemoteCursor>();
   private cursorList: RemoteCursor[] = [];
   private base: { version: number; content: string | null } = { version: 0, content: null };
-  private recent: string[] = [];
+  private recent: Version[] = [];
+  /** The last stored copy that everyone in the session certainly had.
+   *  Saves made while out of step with the others don't change it. */
+  private common = "";
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private cursorTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingCursor: unknown = undefined;
@@ -220,6 +250,21 @@ export class CollabSession {
   private joinedAt = Date.now();
   private stopped = false;
   private live = false;
+  private joinedBefore = false;
+  /** False from connecting until this editor and the others have compared
+   *  copies. Nothing is sent, and what arrives is held back, until then. */
+  private synced = false;
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private held: unknown[] = [];
+  /** Goes up whenever that starts or ends. */
+  private syncTurn = 0;
+  private syncWaiters: (() => void)[] = [];
+  /** Picked up from the last session here: what it had in common with the
+   *  others, the same with the stored copy merged in, and who was there. */
+  private last: { merged: string; peers: string[] } | null = null;
+  private awaitingState = false;
+  /** Viewers who have been sent the current text (they can't ask). */
+  private shownTo = new Set<string>();
 
   constructor(opts: SessionOptions) {
     this.opts = opts;
@@ -294,6 +339,12 @@ export class CollabSession {
     // Send any last keystrokes before leaving.
     this.flushNow();
     this.stopped = true;
+    this.syncChanged();
+    if (this.synced) {
+      const peers = this.live ? this.snapshot.peers.map(stay) : [];
+      lastShared.set(this.fileId, { common: this.common, shared: this.strategy.shared(), recent: this.recent, peers });
+    }
+    if (this.syncTimer) clearInterval(this.syncTimer);
     if (this.flushTimer) clearTimeout(this.flushTimer);
     if (this.cursorTimer) clearTimeout(this.cursorTimer);
     if (this.pollTimer) clearInterval(this.pollTimer);
@@ -318,18 +369,148 @@ export class CollabSession {
   private reconcileOnLoad(serverContent: string, serverVersion: number) {
     const s = this.strategy;
     s.init(serverContent);
-    const local = s.serialize();
-    if (s.key(local) === s.key(serverContent)) return;
-
     const stored = loadStoredBase(this.fileId);
-    let next: string;
-    if (stored && s.key(local) === s.key(stored.content)) next = serverContent;
-    else if (stored && stored.version === serverVersion) next = local;
-    else if (stored) next = s.merge3(stored.content, local, serverContent);
-    else if (!this.opts.isDirty()) next = serverContent;
-    else next = s.merge3(this.opts.localBaseline() ?? serverContent, local, serverContent);
+    const local = s.serialize();
+    // Only if its text is still in the editor (a discarded draft isn't):
+    // otherwise that text would count as deleted here.
+    const remembered = lastShared.get(this.fileId);
+    const last = remembered && s.contains(remembered.common, remembered.shared, local) ? remembered : null;
+    if (last) this.recent = [...last.recent];
+    if (last && stored) this.remember(stored.content);
+    if (last) this.remember(last.shared);
+    const seen = !!last && this.isKnown(serverContent);
+    this.common = last?.common ?? serverContent;
 
+    const reconcile = (mine: string): string => {
+      if (s.key(mine) === s.key(serverContent)) return mine;
+      if (stored && s.key(mine) === s.key(stored.content)) return serverContent;
+      if ((stored && stored.version === serverVersion) || seen) return mine;
+      if (!stored && !this.opts.isDirty()) return serverContent;
+      const base = stored?.content ?? this.opts.localBaseline() ?? serverContent;
+      return s.merge3(last ? this.commonWith(serverContent) : base, mine, serverContent);
+    };
+
+    if (last) this.last = { merged: reconcile(last.shared), peers: last.peers };
+    const next = reconcile(local);
+    this.remember(serverContent);
     if (s.key(next) !== s.key(local)) s.setLocalMerged(next);
+  }
+
+  /**
+   * What to merge someone's copy from: the newest state from here that is
+   * entirely in it. Theirs may or may not have the last words sent from
+   * here; if it has, they must not be added again. In doubt it's an older
+   * state: words may then appear twice, but are never lost.
+   */
+  private commonWith(theirs: string): string {
+    const until = Date.now() + 400;
+    for (let i = this.recent.length - 1; i >= 0 && Date.now() < until; i--) {
+      const { content } = this.recent[i];
+      if (this.strategy.contains(this.common, content, theirs)) return content;
+    }
+    return this.common;
+  }
+
+  /** Takes in the leader's copy, on joining or when the copies differ. */
+  private joinWith(from: string, theirs: string) {
+    const s = this.strategy;
+    const peer = this.snapshot.peers.find((p) => p.clientId === from);
+    // There all along: has everything that was sent.
+    const sure = !!this.last && !!peer && this.last.peers.includes(stay(peer));
+    const base = sure ? this.last!.merged : this.commonWith(theirs);
+    if (!sure && s.contains(base, theirs, s.serialize())) {
+      s.init(theirs); // nothing new in it
+    } else {
+      s.init(base);
+      s.adoptFull(theirs);
+    }
+    this.common = theirs;
+  }
+
+  // ------------------------------------------------------------------
+  // Getting in step with the others
+  // ------------------------------------------------------------------
+  private syncChanged() {
+    this.syncTurn += 1;
+    this.syncWaiters.splice(0).forEach((resolve) => resolve());
+  }
+
+  private startSync() {
+    this.synced = false;
+    this.syncTurn += 1;
+    this.awaitingState = false;
+    this.held = [];
+    this.shownTo.clear();
+    // New in the session, also after a lost connection: whoever stayed
+    // leads. (See onPresence for when the clocks disagree.)
+    this.joinedAt = Date.now();
+    this.waitForState();
+  }
+
+  /** Compares copies again in a running session. What's typed until the
+   *  leader's copy is here waits: it can't be in that copy, and would be
+   *  taken for text the leader is missing and sent a second time. */
+  private syncAgain() {
+    if (!this.synced || !this.live || !this.canEdit) return;
+    this.flushNow();
+    this.synced = false;
+    this.syncTurn += 1;
+    this.held = [];
+    this.shownTo.clear();
+    this.waitForState();
+    this.sayHello();
+  }
+
+  private waitForState() {
+    if (this.syncTimer) clearInterval(this.syncTimer);
+    let tries = 0;
+    this.syncTimer = setInterval(() => {
+      tries += 1;
+      // Nobody answers (their tab is frozen, say): carry on without.
+      if (tries >= HELLO_TRIES) this.setSynced();
+      else if (this.awaitingState) this.sayHello();
+    }, HELLO_RETRY_MS);
+  }
+
+  private sayHello() {
+    this.awaitingState = true;
+    this.send({ t: "hello", to: this.leaderPeer()?.clientId });
+  }
+
+  private setSynced() {
+    if (this.syncTimer) clearInterval(this.syncTimer);
+    this.syncTimer = null;
+    if (this.synced || this.stopped) return;
+    this.synced = true;
+    this.last = null;
+    this.held.forEach((change) => this.applyOp(change));
+    this.held = [];
+    const others = this.snapshot.peers.filter((p) => p.clientId !== this.clientId);
+    // Only viewers here: they get the whole text, not the changes to it.
+    if (others.length > 0 && others.every((p) => p.permission === "viewer")) this.strategy.takeLocalChange();
+    this.showViewers();
+    this.scheduleFlush();
+    this.syncChanged();
+  }
+
+  /** Viewers can't ask for text that isn't stored yet: the leader sends it
+   *  to each of them once. */
+  private showViewers() {
+    if (!this.synced || !this.snapshot.isLeader) return;
+    const viewers = this.snapshot.peers.filter((p) => p.permission === "viewer").map((p) => p.clientId);
+    this.shownTo.forEach((id) => !viewers.includes(id) && this.shownTo.delete(id));
+    const fresh = viewers.filter((id) => !this.shownTo.has(id));
+    if (fresh.length === 0) return;
+    this.flushNow();
+    for (const to of fresh) {
+      this.shownTo.add(to);
+      this.send({ t: "state", to, content: this.strategy.serialize() });
+    }
+  }
+
+  private applyOp(change: unknown) {
+    this.strategy.applyRemoteChange(change);
+    this.remember(this.strategy.serialize());
   }
 
   private async connect() {
@@ -360,12 +541,22 @@ export class CollabSession {
     }
     if (status === "SUBSCRIBED") {
       this.live = true;
+      this.startSync();
+      if (this.joinedBefore) {
+        const turn = this.syncTurn;
+        await this.catchUp();
+        if (this.stopped || turn !== this.syncTurn) return;
+        this.startSync(); // The wait for the others starts now.
+      }
+      this.joinedBefore = true;
       await this.channel.track(this.presencePayload());
       this.setSnapshot({ status: "live", error: null });
-      this.scheduleFlush();
+      this.syncWithPeers();
     } else {
       this.live = false;
       this.greeted = false;
+      this.syncChanged();
+      if (this.syncTimer) clearInterval(this.syncTimer);
       const offline = typeof navigator !== "undefined" && !navigator.onLine;
       // "solo": the shared copy still loads and saves, there's just no
       // live presence/cursors right now (realtime keeps retrying).
@@ -456,13 +647,15 @@ export class CollabSession {
 
     const hadOthers = this.snapshot.peers.some((p) => p.clientId !== this.clientId);
     this.setSnapshot({ peers });
+    this.syncWithPeers();
+    this.showViewers();
     const others = peers.filter((p) => p.clientId !== this.clientId);
 
     if (others.length > 0 && !this.greeted) {
       // Just arrived: ask whoever is leading for their current copy, which
       // may include edits that haven't been saved yet.
       this.greeted = true;
-      if (!this.snapshot.isLeader) this.send({ t: "hello" });
+      if (!this.snapshot.isLeader) this.syncAgain();
     }
     if (others.length > 0 && !hadOthers) {
       // Someone new can see us — show them where our cursor is.
@@ -471,6 +664,24 @@ export class CollabSession {
     if (this.snapshot.isLeader && this.strategy.key(this.strategy.serialize()) !== this.strategy.key(this.base.content ?? "")) {
       this.requestLocalSave();
     }
+  }
+
+  private syncWithPeers() {
+    if (this.synced || !this.live || this.snapshot.status !== "live") return;
+    const { peers, isLeader } = this.snapshot;
+    const me = peers.find((p) => p.clientId === this.clientId);
+    if (me?.joinedAt !== this.joinedAt) {
+      // Not listed yet, so everyone listed was here first. If a clock says
+      // otherwise, go by the order.
+      const latest = Math.max(0, ...peers.filter((p) => p !== me && p.permission !== "viewer").map((p) => p.joinedAt));
+      if (latest >= this.joinedAt) {
+        this.joinedAt = latest + 1;
+        void this.channel?.track(this.presencePayload());
+      }
+      return;
+    }
+    if (isLeader || !this.canEdit) this.setSynced();
+    else if (!this.awaitingState) this.sayHello();
   }
 
   private computeIsLeader(s: SessionSnapshot): boolean {
@@ -498,10 +709,28 @@ export class CollabSession {
   }
 
   private remember(content: string) {
-    const h = hashContent(this.strategy.key(content));
-    if (this.recent[this.recent.length - 1] === h) return;
-    this.recent.push(h);
-    if (this.recent.length > RECENT_LIMIT) this.recent.shift();
+    const hash = hashContent(this.strategy.key(content));
+    if (this.recent[this.recent.length - 1]?.hash === hash) return;
+    this.pushRecent({ hash, content });
+  }
+
+  private pushRecent(version: Version) {
+    this.recent.push(version);
+    let chars = this.recent.reduce((sum, v) => sum + v.content.length, 0);
+    while (this.recent.length > RECENT_LIMIT || (chars > RECENT_CHARS && this.recent.length > 1)) {
+      chars -= this.recent.shift()!.content.length;
+    }
+  }
+
+  /** Whether `content` is a state this editor has been through. */
+  private isKnown(content: string): boolean {
+    const hash = hashContent(this.strategy.key(content));
+    return this.recent.some((v) => v.hash === hash);
+  }
+
+  /** `content` is stored, and the others have it. */
+  private storedForAll(content: string) {
+    if (this.live && this.synced) this.common = content;
   }
 
   private onMessage(m: Envelope) {
@@ -511,24 +740,30 @@ export class CollabSession {
 
     switch (m.t) {
       case "op":
-        this.strategy.applyRemoteChange(m.change);
-        this.remember(this.strategy.serialize());
+        // Until the leader's copy is here (it will include this).
+        if (!this.synced && this.canEdit) this.held.push(m.change);
+        else this.applyOp(m.change);
         break;
       case "cursor":
         this.cursors.set(m.from, { clientId: m.from, userId: m.uid, data: m.data, at: Date.now() });
         this.emitCursors();
         break;
       case "hello":
-        if (this.snapshot.isLeader) {
+        if (m.to ? m.to === this.clientId : this.snapshot.isLeader) {
           this.flushNow();
           this.send({ t: "state", to: m.from, content: this.strategy.serialize() });
         }
         break;
       case "state":
-        if (m.to === this.clientId) {
-          this.strategy.adoptFull(m.content);
-          this.remember(this.strategy.serialize());
+        if (m.to === this.clientId && (this.awaitingState || !this.canEdit)) {
+          this.awaitingState = false;
+          const s = this.strategy;
+          this.joinWith(m.from, m.content);
+          this.held = [];
+          this.remember(s.serialize());
           this.mismatches = 0;
+          this.setSynced();
+          this.scheduleFlush();
         }
         break;
       case "saved":
@@ -543,12 +778,16 @@ export class CollabSession {
   private onSaved(version: number, hash: string) {
     const local = this.strategy.serialize();
     const localHash = hashContent(this.strategy.key(local));
-    if (version > this.base.version) {
-      this.base = { version, content: localHash === hash ? local : null };
-      if (localHash === hash) saveStoredBase(this.fileId, version, local);
+    // Only if it's what is here. Text of theirs that hasn't arrived must not
+    // count as seen: the next save from here would be let through over it.
+    if (localHash === hash) {
+      if (version > this.base.version) {
+        this.base = { version, content: local };
+        saveStoredBase(this.fileId, version, local);
+        this.storedForAll(local);
+      }
+      this.remember(local);
     }
-    this.recent.push(hash);
-    if (this.recent.length > RECENT_LIMIT) this.recent.shift();
 
     const still: typeof this.waiters = [];
     for (const w of this.waiters) {
@@ -556,6 +795,7 @@ export class CollabSession {
       else still.push(w);
     }
     this.waiters = still;
+    if (!this.synced) return;
 
     // Drift check: if our copy still differs from what the leader saved
     // after two saves in a row (time for in-flight edits to settle), ask
@@ -568,7 +808,7 @@ export class CollabSession {
       this.mismatches += 1;
       if (this.mismatches >= 2) {
         this.mismatches = 0;
-        this.send({ t: "hello" });
+        this.syncAgain();
       }
     } else {
       this.mismatches = 0;
@@ -595,7 +835,7 @@ export class CollabSession {
   }
 
   private flushNow() {
-    if (this.stopped || !this.live || !this.canEdit) return;
+    if (this.stopped || !this.live || !this.synced || !this.canEdit) return;
     const change = this.strategy.takeLocalChange();
     if (change === RETRY) {
       this.scheduleFlush(60);
@@ -646,6 +886,11 @@ export class CollabSession {
     if (!this.canEdit) return true;
     if (status === "offline") return false;
 
+    // Comparing copies with the others first: a save now would be of text
+    // from before that.
+    if (this.live && !this.synced) await new Promise<void>((resolve) => this.syncWaiters.push(resolve));
+    if (this.stopped) return false;
+
     const key = this.strategy.key(snapshot);
     if (this.base.content !== null && this.strategy.key(this.base.content) === key) {
       if (this.snapshot.isLeader) this.send({ t: "saved", version: this.base.version, hash: hashContent(key) });
@@ -662,7 +907,7 @@ export class CollabSession {
       // directly so nothing is stranded.
       if (this.live && Date.now() - this.lastLeaderSeenAt < 15000) return false;
     }
-    return this.writeCas(snapshot);
+    return this.writeCas();
   }
 
   private waitForSaved(hash: string): Promise<boolean> {
@@ -680,9 +925,12 @@ export class CollabSession {
     });
   }
 
-  private async writeCas(snapshot: string): Promise<boolean> {
+  /** Stores what the editor holds now. (Not an earlier snapshot: text
+   *  that arrived since then would be written over.) */
+  private async writeCas(): Promise<boolean> {
     const s = this.strategy;
-    let content = snapshot;
+    let content = s.serialize();
+    const turn = this.syncTurn;
     for (let attempt = 0; attempt < 4; attempt++) {
       let result;
       try {
@@ -695,30 +943,53 @@ export class CollabSession {
         return false;
       }
       if (this.stopped) return false;
+      // The connection dropped or came back meanwhile. This answer is about
+      // text from before that; the next save starts from what's here then.
+      const current = turn === this.syncTurn;
 
       if (result.ok) {
-        this.base = { version: result.version, content };
+        if (result.version > this.base.version) this.base = { version: result.version, content };
+        if (current) this.storedForAll(content);
         saveStoredBase(this.fileId, result.version, content);
         this.remember(content);
         if (this.snapshot.error) this.setSnapshot({ error: null });
         this.send({ t: "saved", version: result.version, hash: hashContent(s.key(content)) });
         return true;
       }
+      if (!current) return false;
 
-      // Someone else saved first. If their copy is one we've already
-      // incorporated, ours simply supersedes it; otherwise merge.
-      const server = result.content;
-      const known = this.recent.includes(hashContent(s.key(server)));
-      const merged = known || this.base.content === null ? content : s.merge3(this.base.content, content, server);
-      this.base = { version: result.version, content: server };
-      if (s.key(merged) !== s.key(content)) {
-        // Fold their changes into the editor too, keeping anything typed
-        // since this save began.
-        const local = s.serialize();
-        s.setLocalMerged(s.merge3(content, local, merged));
-      }
-      content = merged;
+      // Someone else saved first. If everything in their copy is already
+      // here, ours simply supersedes it; otherwise merge.
+      content = this.takeStored(result.content, result.version);
     }
     return false;
+  }
+
+  /** Brings a newer stored copy into the editor. Returns the text there. */
+  private takeStored(server: string, version: number): string {
+    const s = this.strategy;
+    const local = s.serialize();
+    const base = this.commonWith(server);
+    const has = this.isKnown(server) || s.contains(base, server, local);
+    const merged = has ? local : s.merge3(base, local, server);
+    this.remember(server);
+    this.base = { version, content: server };
+    if (s.key(merged) !== s.key(local)) s.setLocalMerged(merged);
+    return merged;
+  }
+
+  /** After a lost connection: others may have stored text meanwhile, and
+   *  may be gone. Joining without it would look like it was deleted here. */
+  private async catchUp(): Promise<void> {
+    if (!this.canEdit) return;
+    const turn = this.syncTurn;
+    try {
+      const giveUp = new Promise<null>((resolve) => setTimeout(resolve, CATCH_UP_MS, null));
+      const file = await Promise.race([collabApi.getFile(this.fileId), giveUp]);
+      if (!file || this.stopped || turn !== this.syncTurn || file.version <= this.base.version) return;
+      this.takeStored(file.content, file.version);
+    } catch {
+      // Can't be reached: the next save brings it in.
+    }
   }
 }

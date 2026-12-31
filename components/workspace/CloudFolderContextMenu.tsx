@@ -17,7 +17,8 @@ import { cloudPathTaken, CloudNameTakenError, moveCloudEntry, removeCloudEntry }
 import { findLocalLink } from "@/lib/cloudLocal";
 import { assertLocalNameFree, askRenameConflict, LocalNameTakenError } from "@/lib/renameConflict";
 import { useRenameNote } from "@/lib/useRenameNote";
-import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
+import { useSyncStore } from "@/lib/store/useSyncStore";
+import { cloudMovesDone } from "@/lib/cloudMoves";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useCloudWorkspaceStore } from "@/lib/store/useCloudWorkspaceStore";
@@ -123,7 +124,7 @@ export function CloudFolderContextMenu({
       const finalPath = await useWorkspaceStore
         .getState()
         .moveFolder({ workspaceId: linkedFolder.workspaceId, path }, linkedFolder.workspaceId, parentPath, typed);
-      if (finalPath) await resyncAfterMove(linkedFolder.workspaceId, path, linkedFolder.workspaceId, finalPath, true);
+      if (finalPath) await cloudMovesDone(linkedFolder.workspaceId, finalPath);
       const activeAfter = useTabsStore.getState().activeTabByPane.primary;
       if (wasActiveRoute && activeAfter && activeAfter !== activeBefore) {
         router.replace(`${routeBase}/${encodeURIComponent(activeAfter)}`);

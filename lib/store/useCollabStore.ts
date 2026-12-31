@@ -24,6 +24,53 @@ export interface CollabNotification {
  * here (via `accessTick`) to re-check its own access the moment something
  * changes, instead of waiting for its periodic check.
  */
+interface ItemMove {
+  fromKey: string;
+  oldPath: string;
+  toKey: string;
+  newPath: string;
+  isFolder: boolean;
+}
+
+/** Where a path is after the move, or null if the move isn't about it. */
+function movedTo(m: ItemMove, cloudKey: string, path: string): string | null {
+  if (cloudKey !== m.fromKey) return null;
+  if (path === m.oldPath) return m.newPath;
+  return m.isFolder && path.startsWith(`${m.oldPath}/`) ? m.newPath + path.slice(m.oldPath.length) : null;
+}
+
+function applyMove(list: SharedByMeItem[], m: ItemMove): SharedByMeItem[] {
+  return list.map((e) => {
+    const path = movedTo(m, e.workspace_name, e.path);
+    return path === null ? e : { ...e, workspace_name: m.toKey, path };
+  });
+}
+
+/** Moves done here whose cloud copy isn't renamed yet: the server still
+ *  answers with the old paths. */
+let pendingMoves: ItemMove[] = [];
+/** Ids of files shared through a folder, by place, so live editing goes on
+ *  under a new name without asking the server first. */
+const fileIds = new Map<string, string>();
+const placeKey = (cloudKey: string, path: string) => `${cloudKey}\n${path}`;
+
+export const knownFileId = (cloudKey: string, path: string) => fileIds.get(placeKey(cloudKey, path)) ?? null;
+export function rememberFileId(cloudKey: string, path: string, id: string | null) {
+  if (id) fileIds.set(placeKey(cloudKey, path), id);
+  else fileIds.delete(placeKey(cloudKey, path));
+}
+/** True while the server doesn't know this new path yet. */
+export const isMovePending = (cloudKey: string, path: string) =>
+  pendingMoves.some(
+    (m) => m.toKey === cloudKey && (path === m.newPath || (m.isFolder && path.startsWith(`${m.newPath}/`)))
+  );
+
+/** The share that covers one of your files: its own, or a folder's. */
+export function findShare(list: SharedByMeItem[], cloudKey: string, path: string): SharedByMeItem | undefined {
+  const here = list.filter((e) => e.workspace_name === cloudKey);
+  return here.find((e) => !e.is_folder && e.path === path) ?? here.find((e) => e.is_folder && path.startsWith(`${e.path}/`));
+}
+
 interface CollabState {
   /** null until the first load; false when the database migration hasn't been run. */
   available: boolean | null;
@@ -32,10 +79,15 @@ interface CollabState {
   sharedByMe: SharedByMeItem[];
   notifications: CollabNotification[];
   accessTick: number;
+  /** Goes up when the server has caught up with a rename or move. */
+  moveTick: number;
 
   start: (userId: string) => void;
   stop: () => void;
   refresh: () => Promise<void>;
+  /** One of your items was renamed or moved: the shares follow at once.
+   *  Call the returned function when its cloud copy is renamed too. */
+  itemMoved: (fromKey: string, oldPath: string, toKey: string, newPath: string, isFolder: boolean) => () => void;
   refreshNotifications: () => Promise<void>;
   markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
@@ -44,6 +96,7 @@ interface CollabState {
 
 let channel: RealtimeChannel | null = null;
 let activeUser: string | null = null;
+let refreshes = 0;
 /** A folder rename touches one share row per moved file; coalesce the
  *  burst of realtime events into a single refresh. */
 let shareChangeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -55,6 +108,7 @@ export const useCollabStore = create<CollabState>((set, get) => ({
   sharedByMe: [],
   notifications: [],
   accessTick: 0,
+  moveTick: 0,
 
   start: (userId) => {
     if (!isSupabaseConfigured() || activeUser === userId) return;
@@ -96,20 +150,43 @@ export const useCollabStore = create<CollabState>((set, get) => ({
     activeUser = null;
     if (channel) void createClient().removeChannel(channel);
     channel = null;
+    fileIds.clear();
     set({ sharedWithMe: [], sharedByMe: [], notifications: [], available: null });
   },
 
   refresh: async () => {
     if (!activeUser) return;
+    const mine = ++refreshes;
     set({ loading: true });
     try {
       const { with_me, by_me } = await collabApi.listShared();
-      set({ sharedWithMe: with_me ?? [], sharedByMe: by_me ?? [], available: true });
+      // An older answer must not replace a newer one.
+      if (mine !== refreshes) return;
+      set({ sharedWithMe: with_me ?? [], sharedByMe: pendingMoves.reduce(applyMove, by_me ?? []), available: true });
     } catch (err) {
       if (err instanceof CollabError && err.code === "not_set_up") set({ available: false });
     } finally {
       set({ loading: false });
     }
+  },
+
+  itemMoved: (fromKey, oldPath, toKey, newPath, isFolder) => {
+    const move: ItemMove = { fromKey, oldPath, toKey, newPath, isFolder };
+    pendingMoves = [...pendingMoves, move];
+    const touched = get().sharedByMe.some((e) => movedTo(move, e.workspace_name, e.path) !== null);
+    if (touched) set((s) => ({ sharedByMe: applyMove(s.sharedByMe, move) }));
+    for (const [key, id] of [...fileIds]) {
+      const [cloudKey, path] = key.split("\n");
+      const next = movedTo(move, cloudKey, path);
+      if (next === null) continue;
+      fileIds.delete(key);
+      fileIds.set(placeKey(toKey, next), id);
+    }
+    return () => {
+      pendingMoves = pendingMoves.filter((m) => m !== move);
+      set((s) => ({ moveTick: s.moveTick + 1 }));
+      if (touched) void get().refresh();
+    };
   },
 
   refreshNotifications: async () => {

@@ -8,7 +8,8 @@ import { collabNotePermission } from "@/lib/collab/collabNote";
 import { defaultColorFor, useCollabPrefs } from "@/lib/collab/colors";
 import { parseCloudNoteId } from "@/lib/cloudNote";
 import { useAuthStore } from "@/lib/store/useAuthStore";
-import { useCollabStore } from "@/lib/store/useCollabStore";
+import { useDraftStore } from "@/lib/store/useDraftStore";
+import { findShare, isMovePending, knownFileId, rememberFileId, useCollabStore } from "@/lib/store/useCollabStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { claimLive, liveSession, releaseLive, setLiveSession, subscribeLive, subscribeLiveSessions } from "@/lib/collab/liveClaims";
 import type { Note } from "@/lib/types/note";
@@ -37,17 +38,14 @@ export function useCollabFileId(note: Note): string | null {
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const sharedByMe = useCollabStore((s) => s.sharedByMe);
   const location = useCloudLocation(note);
-  const covered = useMemo(
-    () =>
-      !direct &&
-      !!location &&
-      sharedByMe.some(
-        (e) =>
-          e.workspace_name === location.workspaceName &&
-          (e.is_folder ? location.path.startsWith(`${e.path}/`) : e.path === location.path)
-      ),
+  const moveTick = useCollabStore((s) => s.moveTick);
+  const share = useMemo(
+    () => (!direct && location ? findShare(sharedByMe, location.workspaceName, location.path) : undefined),
     [direct, location, sharedByMe]
   );
+  const covered = !!share;
+  // Shared itself: the share has its id. In a shared folder: looked up.
+  const ownId = share && !share.is_folder ? share.resource_id : null;
   const [resolved, setResolved] = useState<string | null>(null);
 
   useEffect(() => {
@@ -55,15 +53,25 @@ export function useCollabFileId(note: Note): string | null {
       setResolved(null);
       return;
     }
+    const { workspaceName, path } = location;
+    const known = ownId ?? knownFileId(workspaceName, path);
+    if (known) setResolved(known);
+    // Just renamed: asked again when the cloud has the new name (moveTick).
+    if (ownId || isMovePending(workspaceName, path)) return;
     let cancelled = false;
     collabApi
-      .lookup(location.workspaceName, location.path)
-      .then((row) => !cancelled && setResolved(row && !row.is_folder ? row.id : null))
-      .catch(() => !cancelled && setResolved(null));
+      .lookup(workspaceName, path)
+      .then((row) => {
+        if (cancelled) return;
+        const id = row && !row.is_folder ? row.id : null;
+        rememberFileId(workspaceName, path, id);
+        setResolved(id);
+      })
+      .catch(() => !cancelled && setResolved(known));
     return () => {
       cancelled = true;
     };
-  }, [direct, covered, signedIn, location]);
+  }, [direct, covered, ownId, signedIn, location, moveTick]);
 
   if (!signedIn) return null;
   return direct ?? resolved;
@@ -131,6 +139,12 @@ export function useCollabSession({ note, enabled, createStrategy, isDirty, local
       strategy: createRef.current(),
       isDirty: () => dirtyRef.current(),
       localBaseline: () => baselineRef.current(),
+    });
+    const { setViewOnly } = useDraftStore.getState();
+    setViewOnly(note.id, initial === "viewer");
+    s.subscribe(() => {
+      const { permission } = s.getSnapshot();
+      if (permission) setViewOnly(note.id, permission === "viewer");
     });
     setSession(s);
     setLiveSession(fileId, owner, s);

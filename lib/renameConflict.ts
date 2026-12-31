@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
-import { resyncAfterMove } from "@/lib/store/useSyncStore";
+import { cloudMovesDone } from "@/lib/cloudMoves";
 import { getUniqueName } from "@/lib/fs/fileSystemAccess";
 
 /**
@@ -94,7 +94,7 @@ export async function renameOtherLocal(
     const finalPath = await useWorkspaceStore
       .getState()
       .moveFolder({ workspaceId: err.workspaceId, path: realPath }, err.workspaceId, err.parentPath, newName);
-    if (finalPath) await resyncAfterMove(err.workspaceId, realPath, err.workspaceId, finalPath, true);
+    if (finalPath) await cloudMovesDone(err.workspaceId, finalPath);
   }
 }
 

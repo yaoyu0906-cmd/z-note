@@ -33,6 +33,27 @@ export function getSyncBase(userId: string, cloudKey: string, path: string): str
   }
 }
 
+/** A synced file or folder got a new path: its fingerprints go along.
+ *  Without them, older text here could win over newer text in the cloud. */
+export function moveSyncBases(
+  userId: string,
+  from: { cloudKey: string; path: string },
+  to: { cloudKey: string; path: string },
+  isFolder: boolean
+): void {
+  try {
+    const old = key(userId, from.cloudKey, from.path);
+    const keys = Object.keys(localStorage).filter((k) => k === old || (isFolder && k.startsWith(`${old}/`)));
+    for (const k of keys) {
+      const value = localStorage.getItem(k)!;
+      localStorage.removeItem(k);
+      localStorage.setItem(key(userId, to.cloudKey, to.path) + k.slice(old.length), value);
+    }
+  } catch {
+    // Storage blocked: as in setSyncBase.
+  }
+}
+
 export function setSyncBase(userId: string, cloudKey: string, path: string, content: string): void {
   try {
     localStorage.setItem(key(userId, cloudKey, path), contentHash(content));

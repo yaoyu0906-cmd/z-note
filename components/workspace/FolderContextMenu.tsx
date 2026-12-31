@@ -7,7 +7,8 @@ import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
-import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
+import { useSyncStore } from "@/lib/store/useSyncStore";
+import { cloudMovesDone } from "@/lib/cloudMoves";
 import { Menu, MenuItem, MenuNote, MenuRename, MenuSeparator } from "@/components/ui";
 import { MoveDestinationList } from "@/components/workspace/MoveDestinationList";
 import { SyncDeleteDialog } from "@/components/workspace/SyncDeleteDialog";
@@ -65,9 +66,7 @@ export function FolderContextMenu({
     // active tab in place by the time this resolves).
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
     const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
-    const wasSynced = synced;
-    const newPath = await moveFolder({ workspaceId, path }, targetWorkspaceId, targetFolderPath);
-    if (wasSynced && newPath) resyncAfterMove(workspaceId, path, targetWorkspaceId, newPath, true);
+    await moveFolder({ workspaceId, path }, targetWorkspaceId, targetFolderPath);
     if (wasActiveRoute) {
       const activeIdAfter = useTabsStore.getState().activeTabByPane.primary;
       if (activeIdAfter && activeIdAfter !== activeIdBefore) {
@@ -87,11 +86,10 @@ export function FolderContextMenu({
     setBusy(true);
     const activeIdBefore = useTabsStore.getState().activeTabByPane.primary;
     const wasActiveRoute = activeIdBefore && isRouteFor(pathname, routeBase, activeIdBefore);
-    const wasSynced = synced;
     const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
     try {
       const newPath = await moveFolder({ workspaceId, path }, workspaceId, parentPath, trimmed);
-      if (wasSynced && newPath) await resyncAfterMove(workspaceId, path, workspaceId, newPath, true);
+      if (newPath) await cloudMovesDone(workspaceId, newPath);
       if (wasActiveRoute) {
         const activeIdAfter = useTabsStore.getState().activeTabByPane.primary;
         if (activeIdAfter && activeIdAfter !== activeIdBefore) router.replace(`${routeBase}/${encodeURIComponent(activeIdAfter)}`);

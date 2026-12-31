@@ -3,11 +3,13 @@ import {
   makeTextPatch,
   applyTextPatch,
   merge3Text,
-  rebaseText,
   diffCanvas,
   applyCanvasOps,
   merge3CanvasElements,
   merge3CanvasJson,
+  sameJson,
+  containsTextChanges,
+  containsCanvasChanges,
   type CanvasOps,
 } from "@/lib/collab/merge";
 import { parseCanvasDocument } from "@/lib/canvas/useCanvasEditorState";
@@ -29,6 +31,8 @@ export function createTextStrategy(adapter: {
     init(content) {
       shadow = content;
     },
+    shared: () => shadow,
+    contains: containsTextChanges,
     serialize: () => adapter.getText(),
     key: (content) => content,
     takeLocalChange() {
@@ -44,19 +48,11 @@ export function createTextStrategy(adapter: {
       const hadUnsent = local !== shadow;
       // The sender's patch is in shadow coordinates (we agree on the shadow),
       // so it goes onto the shadow first. Then this person's not-yet-sent
-      // edits are rebased onto that with an exact position map — rather
+      // edits are merged with that — rather
       // than applying the patch to the local text, whose positions are
       // shifted by those unsent edits.
       const nextShadow = applyTextPatch(shadow, p).text;
-      let nextLocal = nextShadow;
-      if (hadUnsent) {
-        const rebased = rebaseText(shadow, local, nextShadow);
-        // If the rebase can't place every edit, fall back to fitting the
-        // remote patch into the local text instead — that path can only
-        // ever miss part of THEIR change (repaired by the next sync), never
-        // drop what this person typed.
-        nextLocal = rebased.ok ? rebased.text : applyTextPatch(local, p).text;
-      }
+      const nextLocal = hadUnsent ? merge3Text(shadow, local, nextShadow) : nextShadow;
       if (nextLocal !== local) adapter.setText(nextLocal);
       // When nothing local was pending, the shadow is simply what's on screen
       // now (rich text may normalise HTML slightly) — that way the
@@ -99,6 +95,9 @@ export function createCanvasStrategy(adapter: {
     init(content) {
       shadow = parseCanvasDocument(content).elements;
     },
+    shared: () => JSON.stringify({ elements: shadow }),
+    contains: (origin, copy, later) =>
+      containsCanvasChanges(...([origin, copy, later].map((c) => parseCanvasDocument(c).elements) as [CanvasElement[], CanvasElement[], CanvasElement[]])),
     serialize: () => adapter.serialize(),
     key(content) {
       try {
@@ -110,7 +109,9 @@ export function createCanvasStrategy(adapter: {
     takeLocalChange() {
       if (!settled()) return RETRY;
       const current = adapter.getElements();
-      const ops = diffCanvas(shadow, current);
+      // By content: right after init, no shape is the same object, and an
+      // untouched one must not overwrite what someone else did to it.
+      const ops = diffCanvas(shadow, current, sameJson);
       shadow = current;
       return ops;
     },
@@ -122,7 +123,7 @@ export function createCanvasStrategy(adapter: {
     },
     adoptFull(content) {
       const theirs = parseCanvasDocument(content).elements;
-      const merged = merge3CanvasElements(shadow, adapter.getElements(), theirs);
+      const merged = merge3CanvasElements(shadow, adapter.getElements(), theirs, sameJson);
       remoteAt = Date.now();
       shadow = theirs;
       adapter.replaceElements(merged);

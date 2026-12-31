@@ -26,6 +26,8 @@ import { saveHandleList, getHandleList, ensurePermission } from "@/lib/fs/handle
 import { readWorkspaceMeta, writeWorkspaceMeta, emptyMeta, type WorkspaceMeta } from "@/lib/fs/metaStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
+import { useCollabStore } from "@/lib/store/useCollabStore";
+import { queueCloudMove } from "@/lib/cloudMoves";
 import { freePath } from "@/lib/fileName";
 import { isBrowserNote, listBrowserNotes, putBrowserNote, removeBrowserNote } from "@/lib/fs/browserNotes";
 import { addRecent, loadRecent, renameRecent, saveRecent, type RecentItem } from "@/lib/recent";
@@ -226,12 +228,14 @@ interface WorkspaceState {
   toggleFolderFavorite: (workspaceId: string, path: string) => void;
   createFolder: (workspaceId: string, parentPath: string, name: string) => Promise<void>;
   /** Moves a single note into a folder — same workspace or a different
-   *  one. A no-op destination (dropped back where it already was) is
-   *  ignored. */
-  moveNote: (noteId: string, targetWorkspaceId: string, targetFolderPath: string) => Promise<void>;
+   *  one. Its open text, tab, cloud copy and shares follow. Resolves to
+   *  its new path (the name changes if it was taken there), or null if it
+   *  didn't move. */
+  moveNote: (noteId: string, targetWorkspaceId: string, targetFolderPath: string) => Promise<string | null>;
   /** Moves an entire folder (and everything inside it, recursively) into
    *  another folder — same workspace or a different one. With `newName`,
-   *  it is also (or only) renamed. Resolves to the folder's final path, or
+   *  it is also (or only) renamed. Everything about the files in it
+   *  follows, as with moveNote. Resolves to the folder's final path, or
    *  null if nothing moved. */
   moveFolder: (
     source: { workspaceId: string; path: string },
@@ -286,6 +290,29 @@ interface WorkspaceState {
  *  (lib/linkRewrite.ts). Loaded on demand, as it uses this store too. */
 function rewriteLinksLater(workspaceId: string, moves: { oldPath: string; newPath: string }[]) {
   void import("@/lib/linkRewrite").then((m) => m.rewriteLocalLinks(workspaceId, moves));
+}
+
+/** A file or folder has a new path on this computer: what's known about
+ *  its sharing follows right away (or live editing would stop, and the
+ *  next save would write over other people's text), its cloud copy as soon
+ *  as it can. Call it in the same step as giving the notes their new ids. */
+function followInCloud(fromId: string, oldPath: string, toId: string, newPath: string, isFolder: boolean) {
+  const cloudKey = (id: string) => useWorkspaceStore.getState().workspaces.find((w) => w.id === id)?.cloudKey;
+  const from = cloudKey(fromId);
+  const to = cloudKey(toId);
+  const settled = from && to ? useCollabStore.getState().itemMoved(from, oldPath, to, newPath, isFolder) : undefined;
+  queueCloudMove(
+    [{ workspaceId: fromId, path: oldPath }, { workspaceId: toId, path: newPath }],
+    async () => {
+      try {
+        // Loaded on demand: the sync store uses this one too.
+        const { resyncAfterMove } = await import("@/lib/store/useSyncStore");
+        await resyncAfterMove(fromId, oldPath, toId, newPath, isFolder);
+      } finally {
+        settled?.();
+      }
+    }
+  );
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -569,14 +596,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   moveNote: async (noteId, targetWorkspaceId, targetFolderPath) => {
     const state = get();
     const note = state.notes.find((n) => n.id === noteId);
-    if (!note || !note.hasLocalHandle || !note.workspaceId) return;
+    if (!note || !note.hasLocalHandle || !note.workspaceId) return null;
+    const savedBefore = useDraftStore.getState().savedContent[noteId];
     const sourceEntry = state.workspaces.find((w) => w.id === note.workspaceId);
     const targetEntry = state.workspaces.find((w) => w.id === targetWorkspaceId);
-    if (!sourceEntry || !targetEntry) return;
+    if (!sourceEntry || !targetEntry) return null;
 
     const sameWorkspace = note.workspaceId === targetWorkspaceId;
     const sourceParentPath = pathDirname(note.path);
-    if (sameWorkspace && sourceParentPath === targetFolderPath) return; // dropped back in place
+    if (sameWorkspace && sourceParentPath === targetFolderPath) return null; // dropped back in place
 
     try {
       const targetDir =
@@ -620,15 +648,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         };
       });
 
-      useTabsStore.getState().renameTabId(noteId, newId, newTitle);
+      useDraftStore.getState().moveNoteId(noteId, newId, newTitle, savedBefore);
+      followInCloud(sourceEntry.id, note.path, targetEntry.id, newPath, false);
       get().renameInRecent(noteId, newId, newTitle);
       if (sameWorkspace) rewriteLinksLater(targetWorkspaceId, [{ oldPath: note.path, newPath }]);
       await get().refreshWorkspaceTreeOnly(sourceEntry.id);
       if (targetEntry.id !== sourceEntry.id) await get().refreshWorkspaceTreeOnly(targetEntry.id);
       await persistWorkspaceMeta(sourceEntry.id, get());
       if (targetEntry.id !== sourceEntry.id) await persistWorkspaceMeta(targetEntry.id, get());
+      return newPath;
     } catch (err) {
       console.error("Failed to move file.", err);
+      return null;
     }
   },
 
@@ -653,6 +684,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     const sourceDirHandle = sourceEntry.folderHandles[source.path];
     if (!sourceDirHandle) return null;
+    const { savedContent: savedBefore } = useDraftStore.getState();
 
     try {
       const targetParentDir =
@@ -750,9 +782,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
 
       for (const m of idMap) {
-        useTabsStore.getState().renameTabId(m.oldId, m.newId, m.newTitle);
+        useDraftStore.getState().moveNoteId(m.oldId, m.newId, m.newTitle, savedBefore[m.oldId]);
         get().renameInRecent(m.oldId, m.newId, m.newTitle);
       }
+      followInCloud(sourceEntry.id, source.path, targetEntry.id, newRootPath, true);
       if (sameWorkspace) rewriteLinksLater(targetWorkspaceId, idMap.map((m) => ({ oldPath: m.oldPath, newPath: m.newPath })));
 
       const workspacesToRefresh = new Set([sourceEntry.id, targetEntry.id]);
@@ -892,6 +925,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const state = get();
     const note = state.notes.find((n) => n.id === noteId);
     if (!note) return noteId;
+    const savedBefore = useDraftStore.getState().savedContent[noteId];
     const entry = note.workspaceId ? state.workspaces.find((w) => w.id === note.workspaceId) : undefined;
 
     let newPath = updates.path ?? note.path;
@@ -967,42 +1001,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         noteContents,
       };
     });
+    if (newId !== noteId || updates.title) useDraftStore.getState().moveNoteId(noteId, newId, newTitle, savedBefore);
+    if (note.workspaceId && newPath !== note.path) followInCloud(note.workspaceId, note.path, note.workspaceId, newPath, false);
     get().renameInRecent(noteId, newId, newTitle);
     if (isBrowserNote(note)) {
       await keepInBrowser(noteId, get()).catch((err) => console.error("Couldn't keep the new name in this browser.", err));
     }
-    if (newId !== noteId) {
-      // Carry unsaved edits over to the new id.
-      useDraftStore.setState((d) => {
-        const drafts = { ...d.drafts };
-        const savedContent = { ...d.savedContent };
-        if (noteId in drafts) {
-          drafts[newId] = drafts[noteId];
-          delete drafts[noteId];
-        }
-        if (noteId in savedContent) {
-          savedContent[newId] = savedContent[noteId];
-          delete savedContent[noteId];
-        }
-        return { drafts, savedContent };
-      });
-      const wasDirty = useTabsStore.getState().tabs.find((t) => t.id === noteId)?.isDirty ?? false;
-      useTabsStore.getState().renameTabId(noteId, newId, newTitle);
-      useTabsStore.getState().setDirty(newId, wasDirty);
-    } else if (updates.title) {
-      useTabsStore.getState().renameTabId(noteId, noteId, newTitle);
-    }
     if (note.hasLocalHandle && entry) get().refreshWorkspaceTreeOnly(entry.id);
     if (note.workspaceId) persistWorkspaceMeta(note.workspaceId, get());
 
-    // If a synced file's path just changed (this is the plain rename path,
-    // separate from FileContextMenu's "Move to…", which handles its own
-    // resync), the cloud copy would otherwise go stale under the old name
-    // and stop receiving future saves. Dynamic import avoids a static
-    // circular dependency between the workspace and sync stores.
     if (note.workspaceId && newPath !== note.path) {
-      const { resyncAfterMove } = await import("@/lib/store/useSyncStore");
-      resyncAfterMove(note.workspaceId, note.path, note.workspaceId, newPath, false);
       rewriteLinksLater(note.workspaceId, [{ oldPath: note.path, newPath }]);
     }
     return newId;

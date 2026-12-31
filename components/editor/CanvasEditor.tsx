@@ -168,6 +168,14 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   };
   const flushDraftRef = useRef(flushDraft);
   flushDraftRef.current = flushDraft;
+  // Renamed or moved within that wait: the last shapes go along.
+  useEffect(
+    () =>
+      useDraftStore.getState().registerFlush(note.id, () => {
+        if (draftDebounceRef.current) flushDraftRef.current();
+      }),
+    [note.id]
+  );
   useEffect(() => {
     if (!isDirty) return;
     if (draftDebounceRef.current) clearTimeout(draftDebounceRef.current);
@@ -221,7 +229,10 @@ export function CanvasEditor({ note, handle, initialContent, provider, apiKey, m
   useEffect(() => {
     if (loadedContent && loadedContent !== seededRef.current) {
       seededRef.current = loadedContent;
-      if (isDirty) return;
+      // `isDirty` only knows this editor's own drawing. Unsaved shapes from
+      // before it was reopened (another tab, a rename, a move) are in the
+      // draft, and the file must not replace those either.
+      if (isDirty || useDraftStore.getState().isDirty(note.id)) return;
       const doc = parseCanvasDocument(loadedContent);
       state.loadDocument(doc);
       lastSavedRef.current = loadedContent;

@@ -15,7 +15,10 @@ import {
   type CloudEntry,
 } from "@/lib/sync";
 import type { Note } from "@/lib/types/note";
-import { setSyncBase } from "@/lib/syncBase";
+import { moveSyncBases, setSyncBase } from "@/lib/syncBase";
+import { cloudMovesDone } from "@/lib/cloudMoves";
+import { pushSharedCopy } from "@/lib/collab/pushShared";
+import { findShare, useCollabStore } from "@/lib/store/useCollabStore";
 
 type SyncStatus = "idle" | "syncing" | "synced" | "error" | "quota-exceeded";
 
@@ -76,7 +79,9 @@ interface SyncState {
   refreshWorkspace: (workspaceId: string) => Promise<void>;
 
   syncFile: (workspaceId: string, note: Note) => Promise<void>;
-  syncFolder: (workspaceId: string, folderPath: string) => Promise<void>;
+  /** With `onlyMissing`, files that already have a cloud copy are left as
+   *  they are (after a move: the cloud copy may be the newer one). */
+  syncFolder: (workspaceId: string, folderPath: string, onlyMissing?: boolean) => Promise<void>;
   unsync: (workspaceId: string, path: string, isFolder: boolean, opts: { deleteCloud: boolean }) => Promise<void>;
   /** Forgets that a local item (and, for a folder, anything inside it) is
    *  synced, without touching the cloud — used after its cloud copy was
@@ -219,7 +224,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     }
   },
 
-  syncFolder: async (workspaceId, folderPath) => {
+  syncFolder: async (workspaceId, folderPath, onlyMissing = false) => {
     const userId = useAuthStore.getState().user?.id;
     const name = cloudWorkspaceName(workspaceId);
     if (!userId || !name) return;
@@ -231,7 +236,9 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         .getState()
         .notes.filter((n) => n.workspaceId === workspaceId && (n.path === folderPath || n.path.startsWith(`${folderPath}/`)));
 
+      const there = onlyMissing ? new Set((await fetchSyncedEntries(userId, name)).map((e) => e.path)) : null;
       for (const note of descendants) {
+        if (there?.has(note.path)) continue;
         const handle = useWorkspaceStore.getState().getFileHandle(note.id);
         const localContent = handle
           ? await readFile(handle)
@@ -293,6 +300,10 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   },
 
   pushIfSynced: async (workspaceId, note, content) => {
+    await cloudMovesDone(workspaceId, note.path);
+    // Renamed or moved since that save began: uploading it here would make
+    // a second cloud file under the old name.
+    if (!useWorkspaceStore.getState().notes.some((n) => n.workspaceId === workspaceId && n.path === note.path)) return;
     if (!get().isSynced(workspaceId, note.path)) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     const userId = useAuthStore.getState().user?.id;
@@ -301,7 +312,10 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     const key = entryKey(workspaceId, note.path);
     set((state) => ({ statusByKey: { ...state.statusByKey, [key]: "syncing" } }));
     try {
-      await pushFileEntry(userId, name, note.path, note.type, content);
+      const shared = !!findShare(useCollabStore.getState().sharedByMe, name, note.path);
+      if (!shared || !(await pushSharedCopy(userId, name, note.path, content))) {
+        await pushFileEntry(userId, name, note.path, note.type, content);
+      }
       setSyncBase(userId, name, note.path, content);
       set((state) => ({ statusByKey: { ...state.statusByKey, [key]: "synced" } }));
       get().refreshUsage();
@@ -345,8 +359,8 @@ function rekeySyncedEntries(
   });
 }
 
-/** Re-points a synced item's cloud copy at its new path after a local
- *  move/rename, so the cloud copy doesn't go stale under its old path.
+/** Called by useWorkspaceStore for every rename and move. Re-points a
+ *  synced item's cloud copy at its new path after a local move/rename, so the cloud copy doesn't go stale under its old path.
  *  The existing cloud rows are renamed in place (same id), which keeps any
  *  shares and their collaborators attached. Only if that fails (e.g. a
  *  stale cloud row already sits at the new path) does it fall back to
@@ -371,7 +385,7 @@ export async function resyncAfterMove(
 
   const syncAtNewPath = async () => {
     if (isFolder) {
-      await useSyncStore.getState().syncFolder(newWorkspaceId, newPath);
+      await useSyncStore.getState().syncFolder(newWorkspaceId, newPath, true);
     } else {
       const note = useWorkspaceStore.getState().notes.find((n) => n.workspaceId === newWorkspaceId && n.path === newPath);
       if (note) await useSyncStore.getState().syncFile(newWorkspaceId, note);
@@ -379,11 +393,11 @@ export async function resyncAfterMove(
   };
 
   try {
+    moveSyncBases(userId, { cloudKey: oldName, path: oldPath }, { cloudKey: newName, path: newPath }, isFolder);
     const moved = await renameCloudEntryInPlace(userId, oldName, oldPath, newName, newPath, isFolder);
     rekeySyncedEntries(workspaceId, oldPath, newWorkspaceId, newPath, isFolder);
     // Nothing in the cloud yet (never pushed), or a folder that may hold
-    // local files not yet pushed: reconcile at the new path. Existing rows
-    // are upserted by (workspace, path), so they keep their ids.
+    // local files not yet pushed: upload those at the new path.
     if (moved === 0 || isFolder) await syncAtNewPath();
   } catch (err) {
     console.error("Failed to rename cloud copy in place; re-syncing under the new path instead.", err);

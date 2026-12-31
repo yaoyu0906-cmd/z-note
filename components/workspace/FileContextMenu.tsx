@@ -7,7 +7,7 @@ import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { useAuthStore } from "@/lib/store/useAuthStore";
-import { useSyncStore, resyncAfterMove } from "@/lib/store/useSyncStore";
+import { useSyncStore } from "@/lib/store/useSyncStore";
 import { Menu, MenuItem, MenuNote, MenuRename, MenuSeparator } from "@/components/ui";
 import { ColorPicker } from "@/components/editor/ColorPicker";
 import { MoveDestinationList } from "@/components/workspace/MoveDestinationList";
@@ -101,14 +101,7 @@ export function FileContextMenu({ note, position, onClose }: FileContextMenuProp
 
   async function handleMove(workspaceId: string, folderPath: string) {
     const wasActiveRoute = isRouteFor(pathname, routeBase, note.id);
-    const wasSynced = note.workspaceId ? synced : false;
-    const oldWorkspaceId = note.workspaceId;
-    const oldPath = note.path;
     await moveNote(note.id, workspaceId, folderPath);
-    if (wasSynced && oldWorkspaceId) {
-      const newPath = folderPath ? `${folderPath}/${note.path.split("/").pop()}` : note.path.split("/").pop()!;
-      resyncAfterMove(oldWorkspaceId, oldPath, workspaceId, newPath, false);
-    }
     if (wasActiveRoute) {
       const activeId = useTabsStore.getState().activeTabByPane.primary;
       if (activeId && activeId !== note.id) router.replace(`${routeBase}/${encodeURIComponent(activeId)}`);

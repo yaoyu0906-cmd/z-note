@@ -45,7 +45,23 @@ interface DraftState {
   /** Drops all cached state for a note — after it's deleted, or the user
    *  explicitly discards unsaved changes when closing its tab. */
   clear: (noteId: string) => void;
+  /** A shared note you can only view: what arrives in it is someone else's
+   *  text, never something of yours to save. */
+  setViewOnly: (noteId: string, viewOnly: boolean) => void;
+  /** An editor that hands its text over a moment late (canvas) registers
+   *  a function that does it now. Returns the function to unregister. */
+  registerFlush: (noteId: string, flush: () => void) => () => void;
+  /** The note was renamed or moved, which gives it a new id: its open text
+   *  and its tab go along, and nothing stays behind under the old id (it
+   *  would come back as old text when a file gets that id again).
+   *  `savedBefore`: its saved text from before the file was copied. A save
+   *  that finished after that went to the old file, so the text then
+   *  counts as unsaved and is saved again. */
+  moveNoteId: (oldId: string, newId: string, title: string, savedBefore?: string) => void;
 }
+
+const viewOnlyIds = new Set<string>();
+const flushers = new Map<string, Set<() => void>>();
 
 export const useDraftStore = create<DraftState>((set, get) => ({
   drafts: {},
@@ -71,6 +87,7 @@ export const useDraftStore = create<DraftState>((set, get) => ({
   },
 
   setDraft: (noteId, content) => {
+    if (viewOnlyIds.has(noteId)) return get().markSaved(noteId, content);
     if (get().drafts[noteId] !== content) {
       set((s) => ({ drafts: { ...s.drafts, [noteId]: content } }));
     }
@@ -101,5 +118,37 @@ export const useDraftStore = create<DraftState>((set, get) => ({
       return { drafts, savedContent };
     });
     useTabsStore.getState().setDirty(noteId, false);
+  },
+
+  setViewOnly: (noteId, viewOnly) => {
+    if (viewOnly) viewOnlyIds.add(noteId);
+    else viewOnlyIds.delete(noteId);
+  },
+
+  registerFlush: (noteId, flush) => {
+    const set = flushers.get(noteId) ?? new Set();
+    flushers.set(noteId, set.add(flush));
+    return () => {
+      set.delete(flush);
+      if (set.size === 0 && flushers.get(noteId) === set) flushers.delete(noteId);
+    };
+  },
+
+  moveNoteId: (oldId, newId, title, savedBefore) => {
+    if (oldId !== newId) {
+      flushers.get(oldId)?.forEach((flush) => flush());
+      set((s) => {
+        const { [oldId]: draft, [newId]: _oldDraft, ...drafts } = s.drafts;
+        const { [oldId]: saved, [newId]: _oldSaved, ...savedContent } = s.savedContent;
+        if (draft !== undefined) {
+          drafts[newId] = draft;
+          const base = savedBefore ?? saved;
+          if (base !== undefined) savedContent[newId] = base;
+        }
+        return { drafts, savedContent };
+      });
+    }
+    useTabsStore.getState().renameTabId(oldId, newId, title);
+    if (oldId !== newId) useTabsStore.getState().setDirty(newId, get().isDirty(newId));
   },
 }));

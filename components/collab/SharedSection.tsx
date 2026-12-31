@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, Folder, FolderOpen, UserPlus, Users } from "lucide-react";
 import { Avatar } from "@/components/collab/Avatar";
@@ -120,8 +120,26 @@ function FolderChildren({ nodes, depth, onPinMenu }: { nodes: TreeNode[]; depth:
 function SharedWithMeRow({ item, onPinMenu }: { item: SharedWithMeItem; onPinMenu: OnPinMenu }) {
   const colorFor = usePeerColor();
   const [open, setOpen] = useState(false);
-  const [children, setChildren] = useState<FolderEntry[] | null>(null);
+  const [children, setChildren] = useState<TreeNode[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // Goes up when the owner changes, renames or moves something shared.
+  const accessTick = useCollabStore((s) => s.accessTick);
+  const { is_folder: isFolder, resource_id: folderId, path } = item;
+  useEffect(() => {
+    if (!isFolder || !open) return;
+    let cancelled = false;
+    collabApi.listFolder(folderId).then(
+      (entries) => {
+        if (cancelled) return;
+        setFailed(false);
+        setChildren(buildTree(path, entries));
+      },
+      () => !cancelled && setFailed(true)
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [isFolder, open, folderId, path, accessTick]);
   const badge = (
     <>
       {item.permission === "viewer" && (
@@ -143,26 +161,14 @@ function SharedWithMeRow({ item, onPinMenu }: { item: SharedWithMeItem; onPinMen
     return <SharedFileRow id={item.resource_id} path={item.path} fileType={item.file_type} depth={1} badge={badge} onPinMenu={onPinMenu} />;
   }
 
-  async function toggle() {
-    const next = !open;
-    setOpen(next);
-    if (!next) return;
-    try {
-      setFailed(false);
-      setChildren(await collabApi.listFolder(item.resource_id));
-    } catch {
-      setFailed(true);
-    }
-  }
-
   return (
     <div>
-      <TreeRow depth={1} label={basename(item.path)} icon={open ? FolderOpen : Folder} open={open} badge={badge} onPress={() => void toggle()} />
+      <TreeRow depth={1} label={basename(item.path)} icon={open ? FolderOpen : Folder} open={open} badge={badge} onPress={() => setOpen(!open)} />
       <Fold open={open}>
-        {failed && <TreeHint depth={2}>Couldn&apos;t load this folder.</TreeHint>}
+        {failed && !children && <TreeHint depth={2}>Couldn&apos;t load this folder.</TreeHint>}
         {!children && !failed && <TreeHint depth={2}>Loading…</TreeHint>}
         {children && children.length === 0 && <TreeHint depth={2}>Empty</TreeHint>}
-        {children && <FolderChildren nodes={buildTree(item.path, children)} depth={2} onPinMenu={onPinMenu} />}
+        {children && <FolderChildren nodes={children} depth={2} onPinMenu={onPinMenu} />}
       </Fold>
     </div>
   );

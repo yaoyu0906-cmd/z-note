@@ -13,7 +13,7 @@ import { DRAG_MIME, readDragItem, type DragItem } from "@/components/workspace/d
 import { isBrowserNote } from "@/lib/fs/browserNotes";
 import { collectOtherFiles, type TreeNode } from "@/lib/fs/fileSystemAccess";
 import { saveBrowserNoteToFolder } from "@/lib/saveToFolder";
-import { computeIsSynced, resyncAfterMove, useSyncStore } from "@/lib/store/useSyncStore";
+import { computeIsSynced, useSyncStore } from "@/lib/store/useSyncStore";
 import { useTabsStore } from "@/lib/store/useTabsStore";
 import { useUIStore } from "@/lib/store/useUIStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
@@ -93,19 +93,11 @@ export function FileTree({ workspaceId, place }: { workspaceId: string; place: N
         await saveBrowserNoteToFolder(before.id, workspaceId, targetPath);
         return;
       }
-      const wasSynced = !!before?.workspaceId && useSyncStore.getState().isSynced(before.workspaceId, before.path);
       await moveNote(item.noteId, workspaceId, targetPath);
-      // Same as "Move to…": keep the cloud copy (and its shares) in step.
-      if (before?.workspaceId && wasSynced) {
-        const fileName = before.path.split("/").pop()!;
-        resyncAfterMove(before.workspaceId, before.path, workspaceId, targetPath ? `${targetPath}/${fileName}` : fileName, false);
-      }
       if (activeId === item.noteId) followActiveTab(item.noteId);
     } else {
       const activeBefore = useTabsStore.getState().activeTabByPane.primary;
-      const wasSynced = useSyncStore.getState().isSynced(item.workspaceId, item.path);
-      const newPath = await moveFolder({ workspaceId: item.workspaceId, path: item.path }, workspaceId, targetPath);
-      if (wasSynced && newPath) resyncAfterMove(item.workspaceId, item.path, workspaceId, newPath, true);
+      await moveFolder({ workspaceId: item.workspaceId, path: item.path }, workspaceId, targetPath);
       if (activeBefore && activeId === activeBefore) followActiveTab(activeBefore);
     }
   }

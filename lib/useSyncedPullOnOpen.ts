@@ -6,7 +6,7 @@ import type { Note } from "@/lib/types/note";
 import { useAuthStore } from "@/lib/store/useAuthStore";
 import { useWorkspaceStore } from "@/lib/store/useWorkspaceStore";
 import { useSyncStore } from "@/lib/store/useSyncStore";
-import { useCollabStore } from "@/lib/store/useCollabStore";
+import { findShare, useCollabStore } from "@/lib/store/useCollabStore";
 import { useDraftStore } from "@/lib/store/useDraftStore";
 import { fetchCloudFile } from "@/lib/sync";
 import { readFile, writeFile } from "@/lib/fs/fileSystemAccess";
@@ -50,11 +50,7 @@ export const useSyncConflictStore = create<SyncConflictState>((set) => ({
 const CLOCK_SLACK_MS = 2000;
 
 function sharedByMe(cloudKey: string, path: string): boolean {
-  return useCollabStore
-    .getState()
-    .sharedByMe.some(
-      (e) => e.workspace_name === cloudKey && (e.is_folder ? path.startsWith(`${e.path}/`) : e.path === path)
-    );
+  return !!findShare(useCollabStore.getState().sharedByMe, cloudKey, path);
 }
 
 export function useSyncedPullOnOpen(
